@@ -1,0 +1,15 @@
+{
+	# Host port 80 belongs to another app, and only 443 is published, so Caddy must
+	# not try plain HTTP: no redirect listener, and no HTTP-01 certificate challenge.
+	auto_https disable_redirects
+}
+
+{$SITE_ADDRESS} {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	encode gzip
+	reverse_proxy bot:8080
+}

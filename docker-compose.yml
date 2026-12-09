@@ -1,0 +1,42 @@
+# Two containers: the bot (private network only) and Caddy serving it over HTTPS on 443.
+# Port 80 on the host is left alone (another app owns it); Caddy gets its certificate
+# through 443 alone (TLS-ALPN challenge).
+name: vera-bot
+
+services:
+  bot:
+    build: .
+    image: vera-bot:latest
+    restart: unless-stopped
+    env_file:
+      - path: bot.env          # TEAM_NAME, TEAM_MEMBERS, CONTACT_EMAIL, SUBMITTED_AT
+        required: false
+    mem_limit: 256m
+    networks: [vera]
+    logging: &logs
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [bot]
+    ports:
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env, e.g. 3-111-178-216.sslip.io}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data        # certificates survive restarts (avoids Let's Encrypt rate limits)
+      - caddy_config:/config
+    mem_limit: 128m
+    networks: [vera]
+    logging: *logs
+
+networks:
+  vera:
+
+volumes:
+  caddy_data:
+  caddy_config:

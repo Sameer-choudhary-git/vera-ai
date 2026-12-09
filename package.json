@@ -1,0 +1,18 @@
+{
+  "name": "vera-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic merchant-engagement message engine for the magicpin Vera AI Challenge",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "selftest": "node scripts/selftest.ts ../pack/dataset"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

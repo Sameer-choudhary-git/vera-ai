@@ -1,0 +1,7 @@
+node_modules/
+# server-side secrets/settings: never commit
+.env
+bot.env
+*.pem
+*.log
+.DS_Store
