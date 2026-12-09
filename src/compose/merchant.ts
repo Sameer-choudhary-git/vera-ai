@@ -26,7 +26,7 @@ function cohortPhrase(x: Ctx, segment?: string): string | undefined {
   const agg = x.m.customer_aggregate ?? {};
   const key = Object.keys(agg).find((k) => k.startsWith(seg));
   const label = humanize(seg).replace(/high risk/, "high-risk");
-  if (key && isNum(agg[key])) return `the ${inr(agg[key])} ${label} ${audience(x.slug)} on your records`;
+  if (key && isNum(agg[key])) return `the ${inr(agg[key])} ${label} ${audience(x.slug)} in your magicpin customer records`;
   if ((x.m.signals ?? []).some((s) => s.toLowerCase().startsWith(seg))) return `your ${label} ${audience(x.slug)}`;
   return undefined;
 }
@@ -89,7 +89,7 @@ const researchDigest: T = (x) => {
     ?? digestOfKind(x.cat, ["research"]) ?? digestOfKind(x.cat, ["trend", "tech"]);
   if (!item) return null;
   const cohort = cohortPhrase(x, item.patient_segment);
-  let core = firstSentences(item.summary, 1) || item.title || "";
+  let core = item.title ? `${cap(stripDot(item.title))}.` : firstSentences(item.summary, 1);
   if (isNum(item.trial_n) && !core.includes(inr(item.trial_n))) core = `${stripDot(core)} (n=${inr(item.trial_n)}).`;
   const caveat = firstSentences(item.summary?.slice(firstSentences(item.summary, 1).length), 1);
   const src = item.source ? `${item.source}` : "this week's digest";
@@ -263,7 +263,7 @@ const festivalUpcoming: T = (x) => {
   const days = isNum(x.p.days_until) ? x.p.days_until : date ? daysBetween(x.now, date) : undefined;
   if (isNum(days) && days < 0) return null;
   const beat = date ? beatForMonth(x.cat, new Date(date.getTime() + 5.5 * 3600e3).getUTCMonth()) : undefined;
-  const beatTxt = beat?.note ? ` In your category, ${beat.month_range} is the ${stripDot(beat.note)}.` : "";
+  const beatTxt = beat?.note ? ` Per magicpin's ${x.slug} calendar, ${beat.month_range} is the ${stripDot(beat.note)}.` : "";
   const offersTxt = x.offers.length ? `from your ${list(x.offers.slice(0, 2).map((o) => `"${o}"`))}` : catalogHook(x.cat, x.m) ? `around "${catalogHook(x.cat, x.m)}"` : "";
   const early = isNum(days) && days > 45 ? " Early is the point: a package posted now gets weeks of search time before the rush." : "";
   const body = `${x.sal}, ${fest} is on ${date ? dayMonth(date, x.now) : x.p.date}${isNum(days) ? `, ${days} days out` : ""}.${beatTxt}${early} ${say(x,
@@ -285,7 +285,7 @@ const curiousAsk: T = (x) => {
   } as Record<string, string>)[x.slug] ?? "what customers asked for most this week";
   const guess = x.offers.length >= 2 ? ` Still "${x.offers[0]}", or more "${x.offers[1]}"?` : x.offers[0] ? ` Still "${x.offers[0]}"?` : "";
   const up = biggestDelta(x.m, "up");
-  const momentum = up && up.frac >= 0.1 ? ` (${cap(humanize(up.metric))} are up ${pct(up.frac)} this week, so demand is there.)` : "";
+  const momentum = up && up.frac >= 0.1 ? ` (${cap(humanize(up.metric))} are up ${pct(up.frac)} this week on your dashboard, so demand is there.)` : "";
   const greet = x.slug === "dentists" ? x.sal : `Hi ${x.sal}`;
   const body = `${greet}, quick one: ${q} at ${x.biz}?${guess}${momentum} Tell me and I'll turn it into a Google post + a ready reply for price questions. ${say(x, "Takes you 1 minute.", "Aapka bas 1 minute lagega.")}`;
   return {
@@ -302,7 +302,7 @@ const winback: T = (x) => {
   const retKey = Object.keys(agg).find((k) => k.startsWith("retention"));
   const peerKey = retKey && x.cat.peer_stats?.[retKey] !== undefined ? retKey : undefined;
   const ret = retKey && peerKey && isNum(agg[retKey]) && isNum(x.cat.peer_stats![peerKey])
-    ? ` Your ${retKey.match(/(\d+)mo/)?.[1] ? `${retKey.match(/(\d+)mo/)![1]}-month ` : ""}retention is ${pct(agg[retKey])} vs ${pct(x.cat.peer_stats![peerKey])} for ${x.slug} like yours.` : "";
+    ? ` Your ${retKey.match(/(\d+)mo/)?.[1] ? `${retKey.match(/(\d+)mo/)![1]}-month ` : ""}retention is ${pct(agg[retKey])} vs ${pct(x.cat.peer_stats![peerKey])} for ${x.slug} like yours (magicpin peer benchmark).` : "";
   const facts = [isNum(dip) ? `calls are down ${pct(Math.abs(dip))}` : "", isNum(lapsed) ? `${lapsed} more customers have slipped into lapsed` : ""].filter(Boolean);
   const body = `${x.sal}, it's been ${days} days since ${poss(x.biz)} plan lapsed. ${facts.length ? cap(list(facts)) + " since then." : ""}${ret} ${say(x,
     `Want to restart with one win-back WhatsApp${isNum(lapsed) ? ` to those ${lapsed}` : ""}? You approve it before it goes. Reply YES.`,
@@ -319,7 +319,7 @@ const dormant: T = (x) => {
   const trend = (x.cat.digest ?? []).find((d) => d.kind === "trend" && /gbp|google|calls|profile/i.test(`${d.title} ${d.summary}`) && !OTHER_PLATFORM.test(d.title ?? ""));
   const search = trend ? undefined : searchTrend(x, true);
   const fact = dip && dip.frac <= -0.1
-    ? `${humanize(dip.metric)} are down ${pct(Math.abs(dip.frac))} this week${calls ? ` (${calls.mine} calls in 30 days vs ${calls.peer} average for ${x.slug} like yours)` : ""}`
+    ? `${humanize(dip.metric)} are down ${pct(Math.abs(dip.frac))} this week${calls ? ` (${calls.mine} calls in 30 days vs ${calls.peer} average for ${x.slug} like yours, per magicpin peer data)` : ""}`
     : calls ? `${calls.mine} calls in the last 30 days vs ${calls.peer} for similar ${x.slug} nearby` : perfLine(x) ?? "";
   const tip = trend ? ` One thing that's working for others: ${stripDot(trend.title ?? "")}${trend.source ? ` (${trend.source})` : ""}.`
     : search ? ` Meanwhile "${search.query}" searches are up ${pct(search.frac)} year on year in your category, so there's demand to catch.`
@@ -373,7 +373,7 @@ const reviewTheme: T = (x) => {
   const quote = x.p.common_quote ?? (neg?.theme === theme ? neg?.common_quote : undefined);
   const pos = positiveTheme(x);
   const rising = x.p.trend === "rising" ? ", and it's rising" : "";
-  const balance = pos ? ` The upside: ${pos.occurrences_30d} reviews praise ${humanize(pos.theme)}, so this is fixable, not a reputation problem.` : "";
+  const balance = pos ? ` The upside: ${pos.occurrences_30d} of your Google reviews this month praise ${humanize(pos.theme)}, so this is fixable, not a reputation problem.` : "";
   const fix = /deliver/i.test(theme) ? "a calm public reply + a realistic delivery-time line for your listing"
     : /wait/i.test(theme) ? "a public reply + a post pointing people to your quieter slots"
     : "a calm public reply you can post";
@@ -390,13 +390,13 @@ const milestone: T = (x) => {
   const now = x.p.value_now, target = x.p.milestone_value;
   if (!isNum(now) && !isNum(target)) return null;
   const metric = humanize(x.p.metric ?? "reviews").replace(/ count$/, "s");
-  const peer = metric.includes("review") && isNum(x.cat.peer_stats?.avg_review_count) ? ` (peer average: ${x.cat.peer_stats!.avg_review_count})` : "";
+  const peer = metric.includes("review") && isNum(x.cat.peer_stats?.avg_review_count) ? ` (magicpin peer average: ${x.cat.peer_stats!.avg_review_count})` : "";
   const pos = positiveTheme(x);
   const gap = isNum(now) && isNum(target) ? target - now : undefined;
   const lead = gap && gap > 0
     ? `${x.biz} is at ${inr(now)} Google ${metric}, ${gap} short of ${inr(target)}${peer}.`
     : `${x.biz} just crossed ${inr(target ?? now)} Google ${metric}${peer}.`;
-  const posTxt = pos ? ` Happy ${audience(x.slug)} are there: ${pos.occurrences_30d} reviews this month praise ${humanize(pos.theme)}.` : "";
+  const posTxt = pos ? ` Happy ${audience(x.slug)} are there: ${pos.occurrences_30d} of your Google reviews this month praise ${humanize(pos.theme)}.` : "";
   const ask = gap && gap > 0
     ? say(x, `Want me to draft a one-line "review us" card for the counter to close the gap this week? Reply YES.`, `Counter ke liye ek "review us" card draft kar doon, is hafte gap close ho jayega? Reply YES.`)
     : say(x, "Want me to turn the milestone into a thank-you Google post? Reply YES.", "Is milestone pe thank-you Google post bana doon? Reply YES.");
@@ -416,7 +416,7 @@ const activePlanning: T = (x) => {
   if (/bulk|corporate|office|catering/i.test(topic) && priced[0]) {
     const { o, v } = priced[0];
     const t1 = Math.round(v * 0.93 / 5) * 5, t2 = Math.round(v * 0.87 / 5) * 5, t3 = Math.round(v * 0.8 / 5) * 5;
-    const body = `${x.sal}, here's a first draft of the ${topic}, built off your "${o}". Edit anything:\n` +
+    const body = `${x.sal}, here's a first draft of the ${topic}. My suggested tiers step down from your "${o}" price; edit anything:\n` +
       `• 10–24 per order: ${rupees(t1)} each\n• 25–49: ${rupees(t2)} each\n• 50+: ${rupees(t3)} each\n• Order by 5pm the day before; delivered for lunch\n` +
       `${say(x, `Reply YES and I'll turn it into a Google post + a WhatsApp note for office admins in ${x.place}.`, `Reply YES — main isse Google post + ${x.place} ke office admins ke liye WhatsApp note bana deti hoon.`)}`;
     return {
@@ -428,7 +428,7 @@ const activePlanning: T = (x) => {
     const pos = positiveTheme(x);
     const praised = (x.m.review_themes ?? []).filter((r) => r.sentiment === "pos").slice(0, 2).map((r) => humanize(r.theme));
     const post = `"${cap(topic)} at ${x.biz}${x.place ? `, ${x.place}` : ""}: ${spec}.${praised.length ? ` Our reviews keep mentioning ${list(praised)}.` : ""} Reply here to book a trial slot."`;
-    const body = `${x.sal}, picking up from your message, here's the ready-to-publish Google post:\n\n${post}\n\n${say(x, "Reply YES to publish, or tell me what to change.", "Reply YES to publish, ya batayein kya badalna hai.")}`;
+    const body = `${x.sal}, picking up from your message and the plan I suggested last time (${spec}), here's the ready-to-publish Google post:\n\n${post}\n\n${say(x, "Reply YES to publish, or tell me what to change.", "Reply YES to publish, ya batayein kya badalna hai.")}`;
     return {
       body, cta: "binary_yes_stop", anchor: spec, offer_action: "publishing the post",
       rationale: "Active planning intent: earlier Vera proposal already has the spec, so this turn delivers the finished artifact and asks only for approval (no re-qualifying).",
@@ -452,9 +452,9 @@ const seasonalDip: T = (x) => {
   const agg = x.m.customer_aggregate ?? {};
   const members = agg.total_active_members ?? agg.total_unique_ytd;
   const churn = agg.monthly_churn_pct, peerChurn = x.cat.peer_stats?.monthly_churn_pct;
-  const churnTxt = isNum(churn) && isNum(peerChurn) ? `, where churn runs ${pct(churn)} a month vs ${pct(peerChurn)} for ${x.slug} like yours` : "";
+  const churnTxt = isNum(churn) && isNum(peerChurn) ? `, where churn runs ${pct(churn)} a month vs ${pct(peerChurn)} for ${x.slug} like yours (peer benchmark)` : "";
   const beatNote = beat ? stripDot((beat.note ?? "").split(/\s+[—-]\s+/)[0]) : "";
-  const body = `${x.sal}, ${humanize(metric)} are down ${isNum(frac) ? pct(Math.abs(frac)) : ""} this week, and that's the season, not you: ${beat ? `${beat.month_range} is the ${beatNote} for ${x.slug}` : "this is a seasonal low"}. Hold ad spend for now; the win is keeping ${isNum(members) ? `your ${inr(members)} active ${audience(x.slug)}` : "your regulars"}${churnTxt}. ${say(x,
+  const body = `${x.sal}, ${humanize(metric)} are down ${isNum(frac) ? pct(Math.abs(frac)) : ""} this week, and that's the season, not you: ${beat ? `${beat.month_range} is the ${beatNote} for ${x.slug}` : "this is a seasonal low"}. Hold ad spend for now; the win is keeping ${isNum(members) ? `your ${inr(members)} active ${audience(x.slug)} (magicpin member data)` : "your regulars"}${churnTxt}. ${say(x,
     `Want me to draft a 4-week ${x.slug === "gyms" ? "attendance challenge" : "loyalty push"} for them? Reply YES.`,
     `Unke liye 4-week ${x.slug === "gyms" ? "attendance challenge" : "loyalty push"} draft kar doon? Reply YES.`)}`;
   return {
@@ -471,7 +471,7 @@ const supplyAlert: T = (x) => {
   const chronic = x.m.customer_aggregate?.chronic_rx_count;
   const askedBefore = (x.m.conversation_history ?? []).some((h) => h.from === "merchant" && /list/i.test(h.body ?? ""));
   const body = `${x.sal}, urgent: voluntary recall on ${mol}${batches.length ? ` batches ${list(batches)}` : ""}${mfr ? ` (manufacturer ${mfr})` : ""}${item?.source ? `, per ${item.source}` : ""}. ` +
-    `${isNum(chronic) ? `You have ${inr(chronic)} chronic-Rx customers, so some may be holding these strips. ` : ""}` +
+    `${isNum(chronic) ? `Your magicpin customer records show ${inr(chronic)} chronic-Rx customers, so some may be holding these strips. ` : ""}` +
     `${askedBefore ? "You'd asked for the customer list earlier; it's ready to pull. " : ""}` +
     say(x, `Want me to pull everyone dispensed ${mol} in the last 90 days + draft the replacement WhatsApp? Reply YES.`,
       `Pichhle 90 din mein ${mol} lene wale customers ki list + replacement WhatsApp draft kar doon? Reply YES.`);
@@ -505,7 +505,7 @@ const gbpUnverified: T = (x) => {
   const path = x.p.verification_path ? humanize(x.p.verification_path).replace(" or ", " or a ") : "a short verification step";
   const uplift = isNum(x.p.estimated_uplift_pct) ? ` Estimated uplift once verified: ~${pct(asFrac(x.p.estimated_uplift_pct))}.` : "";
   const p30 = perfLine(x);
-  const body = `${x.sal}, ${poss(x.biz)} Google profile is still unverified.${p30 ? ` Even so it got ${p30} in 30 days.` : ""}${uplift} It's a ${path}, and I can walk you through it in about 5 minutes. ${say(x,
+  const body = `${x.sal}, ${poss(x.biz)} Google profile is still unverified.${p30 ? ` Even so, your magicpin dashboard shows ${p30} in 30 days.` : ""}${uplift} It's a ${path}, and I can walk you through it in about 5 minutes. ${say(x,
     "Start now? Reply YES.", "Abhi shuru karein? Reply YES.")}`;
   return {
     body, cta: "binary_yes_stop", anchor: "unverified Google profile", offer_action: "the verification walkthrough",
@@ -523,7 +523,7 @@ const competitorOpened: T = (x) => {
   const undercut = mine && theirs && priceOf(theirs) < priceOf(mine) ? `, undercutting your "${mine}"` : "";
   const pos = positiveTheme(x);
   const edge = pos
-    ? `Your edge is in your reviews: ${pos.occurrences_30d} this month praise ${humanize(pos.theme)}${pos.common_quote ? ` ("${pos.common_quote}")` : ""}.`
+    ? `Your edge is in your reviews: ${pos.occurrences_30d} of your Google reviews this month praise ${humanize(pos.theme)}${pos.common_quote ? ` ("${pos.common_quote}")` : ""}.`
     : "Compete on trust, not price.";
   const body = `${x.sal}, ${name} opened ${isNum(x.p.distance_km) ? `${x.p.distance_km} km from you` : "nearby"}${x.p.opened_date ? ` on ${dayMonth(x.p.opened_date, x.now)}` : ""}${theirs ? ` with "${theirs}"` : ""}${undercut}. I wouldn't price-match. ${edge} ${say(x,
     "Want me to put that front and centre on your Google profile this week? Reply YES.", "Is hafte yeh aapke Google profile pe highlight kar doon? Reply YES.")}`;
