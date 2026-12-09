@@ -22,7 +22,7 @@ export interface ReplyIn {
   turn_number?: number;
 }
 
-type Intent = "auto_reply" | "opt_out" | "hostile" | "off_topic" | "not_interested" | "later" | "thanks" | "commit" | "slot_pick" | "question" | "other";
+type Intent = "auto_reply" | "opt_out" | "hostile" | "off_topic" | "not_interested" | "objection" | "later" | "thanks" | "commit" | "slot_pick" | "question" | "other";
 
 const AUTO_REPLY = [
   /thank(s| you) for (contacting|reaching|your message|messaging)/i, /(will|shall) (get back|respond|revert|reply) (to you )?(shortly|soon|asap)/i,
@@ -34,7 +34,14 @@ const OPT_OUT = /\b(stop|unsubscribe|opt[- ]?out|don'?t (message|text|contact|se
 const HOSTILE = /(spam|useless|bakwas|bekaar|idiot|stupid|nonsense|fraud|scam|shut up|chup|pagal|bloody|f+u+c+k|harass|waste of time|irritat|annoying|bewakoof)/i;
 const OFF_TOPIC = /\b(gst|income tax|itr|tax return|loan|insurance|electricity|bijli|aadhaar|aadhar|pan card|visa|passport|stock market|shares|crypto|lawyer|court case|rent agreement)\b/i;
 const NOT_INTERESTED = /(not interested|no thanks|no thank you|nahi chahiye|no need|don'?t need|interested nahi|nahi karna|not for me|^no\.?$|^nahi\.?$|^nope\.?$)/i;
-const LATER = /(later|busy|baad mein|baad me|kal baat|call you back|abhi nahi|in a meeting|not now|next week|tomorrow|kal\b)/i;
+/** Pushback that isn't a no: worth one honest answer, not a second pitch. */
+const OBJECTION = {
+  price: /(too )?(expensive|costly|pricey)|mehe?nga|afford|budget (nahi|nahin|is tight|tight)|paise? nahi|kharcha|extra charge|how much (does it|will it) cost me/i,
+  tried: /already (tried|did|done|doing)|tried (it|this|that|before)|did(n'?t| not) work|does(n'?t| not) work|kaam nahi (kiya|karta)|koi fayda nahi|no use|waste of money/i,
+  time: /no time|time nahi|don'?t have (the )?time|too busy (for|to)|kaun karega|who will do/i,
+  doubt: /not sure|doubt|will (this|it) (really |actually )?work|guarantee|pakka|really help|sach mein/i,
+};
+const LATER = /(later|busy|evening|shaam|tonight|in \d+\s*(min|mins|minutes|hour|hours|hrs?)|\d+\s*(ghante|ghanta)|call me|baad mein|baad me|kal baat|call you back|abhi nahi|in a meeting|not now|next week|tomorrow|kal\b)/i;
 const THANKS = /^(thanks|thank you|thx|ty|shukriya|dhanyavad|dhanyawad|great|perfect|awesome|nice|cool|👍|🙏)[\s!.🙏👍]*$/i;
 const COMMIT = /(^(yes|y|yeah|yep|yup|ok|okay|k|sure|haan|ha|han|ji|ji haan|done|confirm(ed)?|go|start|proceed|book( it)?|send( it)?|chalo|theek hai|thik hai|kar do|karo|bhejo|bhej do)\b)|let'?s do it|lets do it|go ahead|please do|do it|sounds good|i want to join|want to join|judna hai|join karna|yes please|please send|send me|i'?m in|count me in|publish|kar dijiye|bhej dijiye|whats next|what'?s next|next step/i;
 const SLOT = /^\s*(1|2|3|option [123])\s*[.!]?\s*$/i;
@@ -49,6 +56,7 @@ export function classify(text: string, conv: Conversation, prevText?: string): I
   if (HOSTILE.test(t)) return "hostile";
   if (OFF_TOPIC.test(t)) return "off_topic";
   if (NOT_INTERESTED.test(t)) return "not_interested";
+  if (Object.values(OBJECTION).some((r) => r.test(t)) && !/\b(yes|haan|ok|okay|do it|go ahead)\b/i.test(t)) return "objection";
   if (THANKS.test(t)) return "thanks";
   if (conv.customer_id && SLOT.test(t)) return "slot_pick";
   if (COMMIT.test(t) && !/\b(not|nahi|don'?t)\b/i.test(t)) return "commit";
@@ -153,6 +161,10 @@ export function handleReply(r: ReplyIn): ReplyOut {
     if (conv.ended && intent !== "commit") {
       return { action: "end", rationale: "Conversation already closed; not re-opening without a clear request." };
     }
+    const botTurns = conv.turns.filter((t) => t.from === "bot").length;
+    if (botTurns >= 6 && !["commit", "slot_pick", "opt_out"].includes(intent)) {
+      return { action: "end", rationale: "Turn budget reached without a decision; closing rather than nagging." };
+    }
     switch (intent) {
       case "auto_reply": {
         conv.autoReplyCount = Math.max(conv.autoReplyCount, (prev && prev.text === text ? prev.count : 0)) + 1;
@@ -180,6 +192,8 @@ export function handleReply(r: ReplyIn): ReplyOut {
         return { action: "send", body, cta: "none", rationale: "Hostile reply: apologise once, lower the frequency, give a clear opt-out; no pitch." };
       }
       case "off_topic": {
+        conv.offTopicCount = (conv.offTopicCount ?? 0) + 1;
+        if (conv.offTopicCount >= 2) return { action: "end", rationale: "Second off-topic ask: politely stepping back instead of redirecting again." };
         const topic = text.match(OFF_TOPIC)?.[0] ?? "that";
         const who = /gst|tax|itr/i.test(topic) ? "your CA is the right person for it" : "it's outside what I can do";
         const body = hi
@@ -189,9 +203,14 @@ export function handleReply(r: ReplyIn): ReplyOut {
       }
       case "not_interested":
         return { action: "end", rationale: "Merchant not interested: ending without a counter-pitch." };
+      case "objection": {
+        conv.objectionCount = (conv.objectionCount ?? 0) + 1;
+        if (conv.objectionCount >= 2) return { action: "end", rationale: "Second pushback: respecting it and closing; no third pitch." };
+        return { action: "send", body: objectionReply(), cta: "binary_yes_stop", rationale: "Objection (not a no): one honest, context-grounded answer and a smaller first step." };
+      }
       case "later": {
-        const secs = /tomorrow|kal\b|next week/i.test(text) ? 86400 : 14400;
-        return { action: "wait", wait_seconds: secs, rationale: `Merchant asked for time; backing off ${secs / 3600}h.` };
+        const secs = waitFor(text, now);
+        return { action: "wait", wait_seconds: secs, rationale: `Merchant asked for time; backing off ${secs >= 3600 ? `${Math.round(secs / 3600)}h` : `${Math.round(secs / 60)} min`} to match what they said.` };
       }
       case "thanks":
         if (conv.actionDone) return { action: "end", rationale: "Action delivered and acknowledged; closing the loop." };
@@ -247,6 +266,27 @@ export function handleReply(r: ReplyIn): ReplyOut {
     return { action: "send", body, cta: "none", rationale: "Customer accepted: confirm the booking/order with specifics; no upsell." };
   }
 
+  /** One honest answer to a pushback, grounded in this merchant's data, then a smaller ask. */
+  function objectionReply(): string {
+    const to = name ? `, ${name}` : "";
+    const p = m?.performance;
+    const numbers = isNum(p?.views) && isNum(p?.calls) ? `${p!.views} people saw your listing in the last 30 days and ${p!.calls} called` : "";
+    if (OBJECTION.price.test(text)) {
+      return hi ? `Samajh sakti hoon${to}. Isme koi extra charge nahi hai: ${action} aapke plan mein included hai. Pehle draft dekh lijiye, pasand aaye tabhi live karenge. Bhej doon? Reply YES.`
+        : `Fair${to}. There's no extra charge: ${action} is included in your plan. See the draft first; it goes live only if you like it. Send it? Reply YES.`;
+    }
+    if (OBJECTION.tried.test(text)) {
+      return hi ? `Theek baat hai${to}, pichli baar jo nahi chala woh dobara nahi karenge.${numbers ? ` Is baar base aapke apne numbers hain: ${numbers}.` : ""} Sirf ek chhota test: ${action}, 2 hafte, phir numbers dekhte hain. Karein? Reply YES.`
+        : `Fair point${to}; no point repeating what didn't work.${numbers ? ` This time it's built on your own numbers: ${numbers}.` : ""} One small test: ${action}, two weeks, then we look at the numbers. Try it? Reply YES.`;
+    }
+    if (OBJECTION.time.test(text)) {
+      return hi ? `Aapka time nahi lagega${to}: ${action} main poora karti hoon, aapko bas ek baar YES bolna hai. Reply YES.`
+        : `It won't take your time${to}: I do all of ${action}; your part is one YES. Reply YES.`;
+    }
+    return hi ? `Guarantee nahi dungi${to}, par andaza nahi, data dekh ke chalenge.${numbers ? ` Abhi: ${numbers}.` : ""} 2 hafte ka chhota test karke numbers compare karte hain. Karein? Reply YES.`
+      : `No guarantees${to}, but we'll go by data, not hope.${numbers ? ` Right now: ${numbers}.` : ""} A two-week test of ${action}, then we compare the numbers. Try it? Reply YES.`;
+  }
+
   /** Answer a content question from the digest item behind this conversation, never from thin air. */
   function groundedAnswer(owner?: string): string | undefined {
     const p = store.trigger(conv.trigger_id)?.payload ?? {};
@@ -299,6 +339,20 @@ export function handleReply(r: ReplyIn): ReplyOut {
     return hi ? `Achha sawaal${owner ? `, ${owner}` : ""}. Short answer: ${action} 10 minute ka kaam hai aur aap pehle dekh ke approve karte hain. Karun?`
       : `Fair question${owner ? `, ${owner}` : ""}. Short answer: ${action} takes me about 10 minutes and you see it before anything goes live. Go ahead?`;
   }
+}
+
+/** How long to back off, from what the merchant actually said (IST clock). */
+function waitFor(text: string, nowIso: string): number {
+  const now = new Date(nowIso);
+  const t = isNaN(now.getTime()) ? new Date() : now;
+  const istHour = (t.getUTCHours() + 5.5) % 24;
+  const until = (hour: number, dayOffset: number) => Math.round(((dayOffset * 24 + hour - istHour) * 3600));
+  const n = text.match(/(\d+)\s*(min|minute|mins|hour|hr|hrs|ghante|ghanta)/i);
+  if (n) return Math.min(Math.max(Number(n[1]) * (/min/i.test(n[2]) ? 60 : 3600), 900), 86400);
+  if (/next week|agle hafte/i.test(text)) return 7 * 86400;
+  if (/tomorrow|kal\b/i.test(text)) return Math.max(until(10, 1), 3600);   // tomorrow ~10am IST
+  if (/evening|shaam|tonight|raat/i.test(text)) { const s = until(18, 0); return s > 900 ? s : 3600; }
+  return 1800;                                                               // "busy" / "later": 30 min
 }
 
 function nextStep(m?: Merchant): string {

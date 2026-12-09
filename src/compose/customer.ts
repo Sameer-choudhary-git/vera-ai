@@ -55,8 +55,15 @@ function categoryAsk(slug: string, hi: boolean): string {
   return (hi ? hin[slug] : en[slug]) ?? (hi ? "Is hafte ke liye ek slot hold kar dein? Reply YES, koi commitment nahi." : "Want us to hold a slot for you this week? Reply YES, no commitment.");
 }
 
+/** The live offer sharing the most words with `words` ("hair spa" -> "Hair Spa @ ₹499", not "Haircut @ ₹99"). */
 function matchingOffer(x: Ctx, words: string[]): string | undefined {
-  return x.offers.find((o) => words.some((w) => o.toLowerCase().includes(w.toLowerCase())));
+  const ws = words.map((w) => w.toLowerCase()).filter(Boolean);
+  const score = (o: string) => {
+    const toks = o.toLowerCase().split(/[^a-z0-9]+/);
+    return ws.filter((w) => toks.includes(w)).length * 2 + ws.filter((w) => o.toLowerCase().includes(w)).length;
+  };
+  const best = [...x.offers].map((o, i) => ({ o, i, s: score(o) })).filter((z) => z.s > 0).sort((a, b) => b.s - a.s || a.i - b.i)[0];
+  return best?.o;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,9 +116,12 @@ const lapsed: T = (x) => {
   const hook = focus ? (w.hi ? ` Aapka ${humanize(focus)} goal abhi bhi pakka ho sakta hai.` : ` Your ${humanize(focus)} goal is still very doable from here.`)
     : fav ? (w.hi ? ` Aapka favourite ${fav} wait kar raha hai.` : ` Your usual ${fav} is waiting.`) : "";
   const offerTxt = offer ? (w.hi ? ` Abhi "${offer}" chal raha hai.` : ` "${offer}" is on right now.`) : "";
+  const visits = x.cu?.relationship?.visits_total;
+  const loyal = !hook && isNum(visits) && visits >= 3
+    ? (w.hi ? ` Aap ${visits} baar aa chuke hain, isliye yaad aaya.` : ` You've been in ${visits} times, so we noticed you've been away.`) : "";
   const ask = " " + categoryAsk(x.slug, w.hi);
   return {
-    body: `${intro(w, x)} ${gap}${warm}${hook}${offerTxt}${ask}`, cta: "binary_yes_stop",
+    body: `${intro(w, x)} ${gap}${warm}${hook}${loyal}${offerTxt}${ask}`, cta: "binary_yes_stop",
     anchor: isNum(weeks) ? `${weeks} weeks since last visit` : "lapsed customer", offer_action: "holding a slot",
     rationale: `Lapsed customer (${x.cu?.state ?? "lapsed"}): warm, no-guilt tone, ties back to their own goal/favourite${offer ? ` and a live offer ("${offer}")` : ""}; zero-commitment YES.`,
   };
@@ -205,7 +215,28 @@ export const genericCustomer: T = (x) => {
   };
 };
 
+/** A cancellation freed a slot: offer it first to someone likely to want it. */
+const unplannedSlotOpen: T = (x) => {
+  const w = who(x);
+  const raw = x.p.slot ?? x.p.available_slot ?? (Array.isArray(x.p.available_slots) ? x.p.available_slots[0] : undefined);
+  const slot: string | undefined = typeof raw === "string" ? raw : raw?.label ?? (raw?.iso ? `${dayMonth(raw.iso, x.now)}` : undefined)
+    ?? x.p.slot_label ?? (x.p.slot_iso ? dayMonth(x.p.slot_iso, x.now) : undefined);
+  if (!slot) return null; // no concrete slot: nothing honest to offer
+  const service = x.p.service ?? x.p.service_name;
+  const offer = service ? matchingOffer(x, String(service).split(/[\s-]+/).filter((s) => s.length > 2)) : undefined;
+  const price = offer?.match(/₹\s?[\d,]+/)?.[0];
+  const what = service ? humanize(String(service)) : (w.hi ? "ek slot" : "a slot");
+  const body = w.hi
+    ? `${intro(w, x)} ${slot} ka ${what} abhi khali hua hai${price ? ` (${price})` : ""}. Aapko pehle bata rahe hain. Chahiye? Reply YES, slot aapka.`
+    : `${intro(w, x)} A ${what} just opened up: ${slot}${price ? ` (${price})` : ""}. We're offering it to you first. Want it? Reply YES and it's yours.`;
+  return {
+    body, cta: "binary_yes_stop", anchor: `${what} at ${slot}`, offer_action: "booking the slot",
+    rationale: "Unplanned slot opened: offered first to this customer with the exact time, so the reply is a one-word YES; scarcity without pressure.",
+  };
+};
+
 export const CUSTOMER_TEMPLATES: Record<string, T> = {
+  unplanned_slot_open: unplannedSlotOpen,
   recall_due: recallDue,
   customer_lapsed_soft: lapsed,
   customer_lapsed_hard: lapsed,

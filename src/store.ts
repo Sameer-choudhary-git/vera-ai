@@ -17,6 +17,9 @@ export interface Conversation {
   offer_action: string | null;
   autoReplyCount: number;
   hostileCount: number;
+  /** pushbacks (price, tried-before, no time) and off-topic asks so far; the second of either ends politely */
+  objectionCount?: number;
+  offTopicCount?: number;
   actionDone: boolean;
   ended: boolean;
 }

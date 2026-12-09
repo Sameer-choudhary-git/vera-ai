@@ -49,6 +49,29 @@ function perfLine(x: Ctx): string | undefined {
   return parts.length ? list(parts) : undefined;
 }
 
+/** First non-empty payload value among several plausible field names (payload shapes vary). */
+function pick(p: Record<string, any>, ...keys: string[]): any {
+  for (const k of keys) { const v = p[k]; if (v !== undefined && v !== null && v !== "") return v; }
+  return undefined;
+}
+
+/** The category search trend most relevant to this merchant (overlap with its offers/name), else the strongest. */
+function searchTrend(x: Ctx, mustMatch = false): { query: string; frac: number } | undefined {
+  const ts = (x.cat.trend_signals ?? []).filter((t) => t.query && isNum(t.delta_yoy) && t.delta_yoy! > 0);
+  if (!ts.length) return undefined;
+  const mine = `${x.offers.join(" ")} ${x.biz}`.toLowerCase();
+  const score = (q: string) => q.toLowerCase().split(/\s+/).filter((w) => w.length > 3 && !QUERY_NOISE.test(w) && mine.includes(w)).length;
+  const best = [...ts].sort((a, b) => score(b.query!) - score(a.query!) || b.delta_yoy! - a.delta_yoy!)[0];
+  if (mustMatch && score(best.query!) === 0) return undefined; // unrelated trend: better to say nothing
+  return { query: best.query!, frac: best.delta_yoy! };
+}
+
+/** Words in a search query that say nothing about the product ("near", "free", "best"...). */
+const QUERY_NOISE = /^(near|best|cheap|free|offer|offers|with|from|your|home|open|good|top|price|deal|deals|delhi|mumbai|bangalore|bengaluru|pune|chennai|hyderabad|kolkata)$/;
+
+/** Is this digest tip about another platform (Zomato, Swiggy...) that Vera can't act on? */
+const OTHER_PLATFORM = /zomato|swiggy|instagram|facebook|justdial|practo|urban ?company/i;
+
 function positiveTheme(x: Ctx) {
   return (x.m.review_themes ?? []).filter((r) => r.sentiment === "pos" && isNum(r.occurrences_30d))
     .sort((a, b) => b.occurrences_30d! - a.occurrences_30d!)[0];
@@ -282,16 +305,20 @@ const winback: T = (x) => {
 const dormant: T = (x) => {
   const dip = biggestDelta(x.m, "down");
   const calls = peerGap(x.m, x.cat, "calls");
-  const trend = (x.cat.digest ?? []).find((d) => d.kind === "trend" && /gbp|google|calls|profile/i.test(`${d.title} ${d.summary}`))
-    ?? digestOfKind(x.cat, ["trend"]);
+  const trend = (x.cat.digest ?? []).find((d) => d.kind === "trend" && /gbp|google|calls|profile/i.test(`${d.title} ${d.summary}`) && !OTHER_PLATFORM.test(d.title ?? ""));
+  const search = trend ? undefined : searchTrend(x, true);
   const fact = dip && dip.frac <= -0.1
     ? `${humanize(dip.metric)} are down ${pct(Math.abs(dip.frac))} this week${calls ? ` (${calls.mine} calls in 30 days vs ${calls.peer} average for ${x.slug} like yours)` : ""}`
     : calls ? `${calls.mine} calls in the last 30 days vs ${calls.peer} for similar ${x.slug} nearby` : perfLine(x) ?? "";
-  const tip = trend ? ` One thing that's working for others: ${stripDot(trend.title ?? "")}${trend.source ? ` (${trend.source})` : ""}.` : "";
-  const body = `${x.sal}, one number worth 10 seconds: ${poss(x.biz)} ${fact}.${tip} ${say(x,
-    "Want me to apply that to your profile? Reply YES.", "Aapke profile pe yeh laga doon? Reply YES.")}`;
+  const tip = trend ? ` One thing that's working for others: ${stripDot(trend.title ?? "")}${trend.source ? ` (${trend.source})` : ""}.`
+    : search ? ` Meanwhile "${search.query}" searches are up ${pct(search.frac)} year on year in your category, so there's demand to catch.`
+    : ` The clearest gap: ${diagnose(x).cause}.`;
+  const ask = trend ? say(x, "Want me to apply that to your profile? Reply YES.", "Aapke profile pe yeh laga doon? Reply YES.")
+    : search ? say(x, `Want me to draft a Google post that answers "${search.query}"? Reply YES.`, `"${search.query}" search ke liye Google post draft kar doon? Reply YES.`)
+    : diagnose(x).fix;
+  const body = `${x.sal}, one number worth 10 seconds: ${poss(x.biz)} ${fact}.${tip} ${ask}`;
   return {
-    body, cta: "binary_yes_stop", anchor: fact, offer_action: trend ? `the "${stripDot(trend.title ?? "")}" change` : "a profile refresh",
+    body, cta: "binary_yes_stop", anchor: fact, offer_action: trend ? `the "${stripDot(trend.title ?? "")}" change` : search ? `a Google post for "${search.query}"` : diagnose(x).action,
     rationale: `Merchant quiet with Vera${isNum(x.p.days_since_last_merchant_message) ? ` for ${x.p.days_since_last_merchant_message}d` : ""}. No 'just checking in': lead with a fresh fact about their own listing plus one proven tactic from the digest (social proof), single YES.`,
   };
 };
@@ -495,6 +522,80 @@ const competitorOpened: T = (x) => {
   };
 };
 
+const HEAT_PLAY: Record<string, { why: string; en: string; hi: string; action: string }> = {
+  pharmacies: { why: "ORS, electrolytes and sunscreen are what people come in for on days like this", en: `Want me to post a "heatwave essentials" update on your Google profile today?`, hi: `Aaj Google profile pe "heatwave essentials" update daal doon?`, action: "the heatwave essentials post" },
+  restaurants: { why: "midday dine-in thins out in this heat while delivery and cold drinks pick up", en: "Want me to post a cool-down delivery special on your Google profile by noon?", hi: "Dopahar tak Google profile pe cool-down delivery special daal doon?", action: "the delivery special post" },
+  gyms: { why: "members skip midday sessions in this heat, and missed sessions turn into churn", en: "Want me to draft a WhatsApp to members moving them to early-morning and evening slots, with a hydration note?", hi: "Members ko early-morning/evening slots + hydration note wala WhatsApp draft kar doon?", action: "the members WhatsApp" },
+  salons: { why: "afternoon walk-ins drop when it's this hot, so evening slots fill and 12-4pm sits empty", en: "Want me to post an afternoon off-peak offer on your Google profile to fill 12-4pm?", hi: "12-4pm bharne ke liye Google profile pe afternoon off-peak offer daal doon?", action: "the off-peak offer post" },
+  dentists: { why: "patients cancel midday appointments in heat like this", en: "Want me to draft a reminder offering this week's patients morning or evening slots instead?", hi: "Is hafte ke patients ko morning/evening slot wala reminder draft kar doon?", action: "the slot-shift reminder" },
+};
+
+const weatherHeatwave: T = (x) => {
+  const temp = pick(x.p, "temperature_c", "temp_c", "max_temp_c", "forecast_max_c", "temperature", "temp");
+  const city = pick(x.p, "city", "location", "area") ?? x.m.identity?.city;
+  const days = pick(x.p, "duration_days", "days");
+  const play = HEAT_PLAY[x.slug] ?? { why: "footfall shifts away from the hottest hours", en: "Want me to post an update on your Google profile about your cooler-hour timings?", hi: "Cooler-hour timings ka Google profile update daal doon?", action: "the timings update" };
+  const lead = `${isNum(temp) ? `${temp}°C ${city ? `in ${city} ` : ""}today` : `there's a heatwave on${city ? ` in ${city}` : ""}`}${isNum(days) ? `, and it's expected to last ${days} days` : ""}`;
+  const offer = x.slug === "restaurants" || x.slug === "pharmacies" ? x.offers.find((o) => /deliver/i.test(o)) : undefined;
+  const body = `${x.sal}, ${lead}. For ${x.slug}, ${play.why}.${offer ? ` Your "${offer}" is the hook.` : ""} ${say(x, play.en + " Reply YES.", play.hi + " Reply YES.")}`;
+  return {
+    body, cta: "binary_yes_stop", anchor: lead, offer_action: play.action,
+    rationale: `External weather trigger${isNum(temp) ? ` (${temp}°C)` : ""}: translated into the one operational shift that matters for ${x.slug}, with an action Vera executes today.`,
+  };
+};
+
+const localNewsEvent: T = (x) => {
+  const headline = pick(x.p, "headline", "title", "event", "description", "summary", "news");
+  if (typeof headline !== "string") return null; // nothing concrete to anchor on
+  const impact = pick(x.p, "impact", "effect", "expected_impact");
+  const dur = pick(x.p, "duration_hours", "duration");
+  const delivery = x.offers.find((o) => /deliver/i.test(o));
+  const body = `${x.sal}, local heads-up for ${x.place || x.biz}: ${stripDot(headline)}${isNum(dur) ? ` (about ${dur}h)` : ""}.${impact ? ` ${cap(stripDot(String(impact)))}.` : ""} On days like this people check Google before stepping out. ${say(x,
+    `Want me to post a quick "we're open${delivery ? ", delivery is on" : ""}, here's how to reach us" update on your profile? Reply YES.`,
+    `Profile pe "hum khule hain${delivery ? ", delivery chalu hai" : ""}" wala quick update daal doon? Reply YES.`)}`;
+  return {
+    body, cta: "binary_yes_stop", anchor: stripDot(headline), offer_action: "the open-today update",
+    rationale: "Local news trigger: tie the event to search behaviour (people check before travelling) and remove uncertainty with one profile update.",
+  };
+};
+
+const categoryTrendMovement: T = (x) => {
+  const q = pick(x.p, "query", "search_term", "term", "keyword", "topic", "trend");
+  const d = pick(x.p, "delta_pct", "change_pct", "search_delta_pct", "growth_pct", "delta_yoy");
+  const t = typeof q === "string" ? { query: q, frac: isNum(d) ? asFrac(d) : undefined } : searchTrend(x);
+  if (!t) return null;
+  const words = t.query.toLowerCase().split(/\s+/).filter((w) => w.length > 3 && !QUERY_NOISE.test(w));
+  const mine = x.offers.find((o) => words.some((w) => o.toLowerCase().includes(w)));
+  const cat = (x.cat.offer_catalog ?? []).find((o) => words.some((w) => (o.title ?? "").toLowerCase().includes(w)))?.title;
+  const geo = pick(x.p, "city", "region") ?? x.m.identity?.city;
+  const move = mine ? `Your "${mine}" already answers it; it just needs to show up when people search.`
+    : cat ? `You don't list it yet; a "${cat}" offer would catch that demand.`
+    : "None of your live offers mention it yet.";
+  const body = `${x.sal}, "${t.query}" searches${geo && typeof q === "string" && !t.query.toLowerCase().includes(String(geo).toLowerCase()) ? ` in ${geo}` : ""} are up${isNum(t.frac) ? ` ${pct(Math.abs(t.frac!))}` : ""}${isNum(d) || typeof q !== "string" ? (typeof q === "string" ? "" : " year on year") : ""}. ${move} ${say(x,
+    `Want me to draft a Google post built around "${t.query}"? Reply YES.`, `"${t.query}" ke around Google post draft kar doon? Reply YES.`)}`;
+  return {
+    body: body.replace(/\s+/g, " "), cta: "binary_yes_stop", anchor: `"${t.query}" searches${isNum(t.frac) ? ` ${pct(t.frac!, true)}` : ""}`, offer_action: `a Google post for "${t.query}"`,
+    rationale: `Search-demand movement matched against the merchant's own offers${mine ? ` ("${mine}")` : ""}; turns a category trend into one listing action.`,
+  };
+};
+
+/** Plain "why now" for a trigger kind, used when the payload carries no detail. Never invents names or numbers. */
+const WHY_NOW: Record<string, string> = {
+  competitor_opened: "heads-up: a new competitor has opened near {place}, so local searchers now have one more option",
+  festival_upcoming: "festival season is coming up, and searches pick up before the rush",
+  milestone_reached: "{biz} just hit a milestone, worth building on while it's fresh",
+  perf_dip: "your listing numbers slipped this week",
+  perf_spike: "your listing is getting more attention this week",
+  review_theme_emerged: "a pattern is showing up in your recent reviews",
+  renewal_due: "your plan renewal is coming up",
+  dormant_with_vera: "it's been a while since we spoke",
+  research_digest: "this week's category digest is out",
+  regulation_change: "a compliance change affects {slug} in your area",
+  weather_heatwave: "the heat is on this week",
+  local_news_event: "something local is affecting footfall today",
+  category_trend_movement: "search demand in your category just moved",
+};
+
 /** Anything we don't have a dedicated template for: stay grounded in the payload and merchant data. */
 export const genericMerchant: T = (x) => {
   const kind = humanize(x.t.kind ?? "update");
@@ -502,7 +603,7 @@ export const genericMerchant: T = (x) => {
     .map(([k, v]) => `${humanize(k)}: ${humanize(v as string)}`).filter((s) => !s.toLowerCase().includes(kind));
   const numFacts = numericFacts(x.t).filter(([k]) => !/placeholder/.test(k)).map(([k, v]) => `${humanize(k)} ${/pct/.test(k) ? pct(asFrac(v), true) : inr(v)}`);
   const facts = [...numFacts, ...strFacts].slice(0, 3);
-  const dip = biggestDelta(x.m, "down");
+  const dip = x.t.kind === "perf_spike" ? biggestDelta(x.m, "up") : biggestDelta(x.m, "down");
   const p30 = perfLine(x);
   const calls = peerGap(x.m, x.cat, "calls");
   const peerTxt = calls?.below ? ` Similar ${x.slug} nearby average ${calls.peer} calls a month.` : "";
@@ -510,7 +611,7 @@ export const genericMerchant: T = (x) => {
   // Payload facts when the trigger has them; otherwise the merchant's own numbers. Never a label we can't back.
   const lead = facts.length
     ? `${cap(kind)} at ${x.biz}: ${facts.join("; ")}.`
-    : `quick look at ${poss(x.biz)} last 30 days: ${p30 ?? "your listing"}${dip ? `, with ${humanize(dip.metric)} ${pct(dip.frac, true)} this week` : ""}.${peerTxt}`;
+    : `${WHY_NOW[x.t.kind ?? ""] ? `${WHY_NOW[x.t.kind!].replace("{place}", x.place || x.m.identity?.city || "you").replace("{biz}", x.biz).replace("{slug}", x.slug)}. Here's where you stand` : `quick look at ${poss(x.biz)} numbers`}: ${p30 ?? "your listing"} in the last 30 days${dip ? `, with ${humanize(dip.metric)} ${pct(dip.frac, true)} this week` : ""}.${peerTxt}`;
   const body = `${x.sal}, ${lead} The clearest gap: ${dx.cause}. ${dx.fix}`;
   return {
     body, cta: "binary_yes_stop", anchor: facts[0] ?? p30 ?? kind, offer_action: dx.action,
@@ -541,4 +642,8 @@ export const MERCHANT_TEMPLATES: Record<string, T> = {
   category_seasonal: categorySeasonal,
   gbp_unverified: gbpUnverified,
   competitor_opened: competitorOpened,
+  research_digest_release: researchDigest,
+  weather_heatwave: weatherHeatwave,
+  local_news_event: localNewsEvent,
+  category_trend_movement: categoryTrendMovement,
 };
