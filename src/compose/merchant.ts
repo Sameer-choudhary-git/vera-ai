@@ -93,7 +93,8 @@ const researchDigest: T = (x) => {
   if (isNum(item.trial_n) && !core.includes(inr(item.trial_n))) core = `${stripDot(core)} (n=${inr(item.trial_n)}).`;
   const caveat = firstSentences(item.summary?.slice(firstSentences(item.summary, 1).length), 1);
   const src = item.source ? `${item.source}` : "this week's digest";
-  const lead = cohort ? `one from ${src} that bears directly on ${cohort}:` : `new in ${src}, "${item.title}":`;
+  const issue = src.replace(/,?\s*p\.?\s*\d+$/i, "");          // "JIDA Oct 2026, p.14" -> "JIDA Oct 2026"
+  const lead = cohort ? `${issue} just landed, and one item bears directly on ${cohort} (${src}):` : `${issue} just landed: "${item.title}".`;
   const ask = x.slug === "dentists"
     ? say(x, "Want me to send the 2-min summary + a patient WhatsApp draft on it? Reply YES.",
       "2-min summary + patient WhatsApp draft bhej doon? Reply YES.")
@@ -138,8 +139,12 @@ const cdeOpportunity: T = (x) => {
   const when = date ? ` — ${weekdayIST(date)} ${dayMonth(date, x.now)}, ${timeIST(date)}` : "";
   const credits = isNum(x.p.credits ?? item.credits) ? `${x.p.credits ?? item.credits} CDE credits` : "";
   const fee = /₹|free/i.test(item.actionable ?? "") ? stripDot(item.actionable!).replace(/^Free/, "free") : x.p.fee ? humanize(x.p.fee) : "";
-  const meta = [credits, fee].filter(Boolean).join("; ");
-  const body = `${x.sal}, ${item.title}${when}${item.source ? ` (${item.source})` : ""}. ${meta ? meta + ". " : ""}${firstSentences(item.summary, 2)} ${say(x,
+  const free = /free/i.test(`${x.p.fee ?? ""} ${fee}`);
+  const opener = credits
+    ? `${credits}${free ? ", free for you as an IDA member" : ""}, and registration is open`
+    : "a CDE session worth your evening";
+  const others = /₹/.test(fee) ? ` (${fee.replace(/^free for IDA members;\s*/i, "")})` : "";
+  const body = `${x.sal}, ${opener}${others}: "${item.title}"${when}${item.source ? `, ${item.source}` : ""}. ${firstSentences(item.summary, 2)} ${say(x,
     "Want me to save the details + remind you an hour before? Reply YES.",
     "Details save karke 1 ghanta pehle reminder bhej doon? Reply YES.")}`;
   return {
@@ -234,14 +239,20 @@ const renewalDue: T = (x) => {
   const days = x.p.days_remaining ?? x.m.subscription?.days_remaining;
   const plan = x.p.plan ?? x.m.subscription?.plan;
   const amt = isNum(x.p.renewal_amount) ? ` (${rupees(x.p.renewal_amount)})` : "";
-  const p30 = perfLine(x);
-  const dip = biggestDelta(x.m, "down");
-  const dipTxt = dip && dip.frac <= -0.2 ? ` With ${humanize(dip.metric)} already down ${pct(Math.abs(dip.frac))} this week, a gap in maintenance now would cost more.` : "";
-  const body = `${x.sal}, your ${plan ? plan + " " : ""}plan renews in ${days} days${amt}. ${p30 ? `In the last 30 days the listing brought ${p30}; profile upkeep pauses if it lapses.` : "Profile upkeep pauses if it lapses."}${dipTxt} ${say(x,
-    "Reply YES and I'll set up the renewal so nothing breaks.", "Reply YES — renewal set up kar deti hoon, kuch break nahi hoga.")}`;
+  const v = x.m.performance?.views, c = x.m.performance?.calls;
+  const leak = isNum(v) && isNum(c) && v >= 200 && c / v <= 0.02;
+  const dx = diagnose(x);
+  const usage = isNum(v) && isNum(c)
+    ? (leak ? `Straight answer on whether it's paying off: ${inr(v)} people saw your listing in the last 30 days, but only ${inr(c)} called.`
+      : `In the last 30 days the listing brought ${inr(v)} views and ${inr(c)} calls; that stops if it lapses.`)
+    : "Profile upkeep pauses if it lapses.";
+  const fix = leak ? ` So renew, and fix the gap at the same time: ${dx.cause}.` : "";
+  const body = `${x.sal}, your ${plan ? plan + " " : ""}plan renews in ${days} days${amt}. ${usage}${fix} ${say(x,
+    leak ? `Reply YES and I'll renew + get ${dx.action} done in one go.` : "Reply YES and I'll set up the renewal so nothing breaks.",
+    leak ? `Reply YES — renewal + ${dx.action}, dono ek saath kar deti hoon.` : "Reply YES — renewal set up kar deti hoon, kuch break nahi hoga.")}`;
   return {
-    body, cta: "binary_yes_stop", anchor: `${days} days to renewal`, offer_action: "the renewal",
-    rationale: `Renewal due in ${days}d. Framed as what the merchant keeps (their own 30d numbers), not a sales push; loss aversion + single YES.`,
+    body, cta: "binary_yes_stop", anchor: `${days} days to renewal`, offer_action: leak ? `the renewal plus ${dx.action}` : "the renewal",
+    rationale: `Renewal due in ${days}d${leak ? " while the listing converts poorly" : ""}: honest about what the plan is delivering (their own 30-day numbers)${leak ? ", and pairs the renewal with the single most fixable gap" : ""}, not a sales push; single YES.`,
   };
 };
 
