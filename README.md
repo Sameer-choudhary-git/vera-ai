@@ -1,64 +1,161 @@
-# Vera message engine (magicpin AI Challenge)
+# Vera: merchant engagement engine
 
-By **Sameer** (solo) · Code: [github.com/Sameer-choudhary-git/vera-ai](https://github.com/Sameer-choudhary-git/vera-ai) · Live bot: https://3-111-178-216.sslip.io
+[![CI](https://github.com/Sameer-choudhary-git/vera-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/Sameer-choudhary-git/vera-ai/actions/workflows/ci.yml)
+![Node](https://img.shields.io/badge/node-%E2%89%A522.18-339933?logo=node.js&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
+![Runtime deps](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-A deterministic `compose(category, merchant, trigger, customer?)` engine behind the five judge endpoints. TypeScript on Node ≥ 22.18 (runs `.ts` directly), zero runtime dependencies.
+My entry for the **magicpin Vera AI Challenge**. Vera is a WhatsApp assistant for local merchants: dentists, salons, restaurants, gyms and pharmacies. It decides **what to say, to whom and why now**, then handles the merchant's replies until there is an outcome.
 
-## Approach
+**Live bot:** https://3-111-178-216.sslip.io · **Author:** Sameer (solo)
 
-**Route by trigger kind, then pick one signal.** Each trigger kind (`research_digest`, `perf_dip`, `recall_due`, … 26 merchant-facing and 8 customer-facing, including the brief's external kinds `weather_heatwave`, `local_news_event`, `category_trend_movement` and `unplanned_slot_open`) has its own template in `src/compose/`. A template doesn't list every fact. It chooses the single driver for *this* moment and supports it with at most one or two merchant facts:
+| | |
+|---|---|
+| **Engine** | Deterministic rule engine: no LLM at runtime, the same input always gives the same message |
+| **Coverage** | 26 merchant-facing and 8 customer-facing trigger kinds, plus a grounded fallback for unknown kinds |
+| **Speed** | Under 20 ms per tick; zero runtime dependencies |
+| **Quality** | Local LLM-judge average **37.6 / 50 (75%)** across 30 canonical test pairs (the one public score we found is 72%) |
+| **Tests** | 26 unit + HTTP tests in CI, offline self-test over the full dataset, and a judge-style HTTP smoke test |
 
-- **Perf dip:** the drop, plus the *most fixable cause* found in the merchant's own state (no live offer → unverified profile → stale posts → CTR below peer), plus the one fix Vera will do.
-- **Competitor opened:** "don't price-match", leaning on the merchant's own strongest review theme.
-- **IPL on a Saturday:** a contrarian call backed by the category digest, and it notices that the merchant's BOGO offer only runs Tue–Thu.
-- **Chronic refill:** cross-checks the molecules against an active recall in the category digest.
+---
 
-**Grounded or silent.** Every number, date, price, name and citation comes from the pushed contexts. When a template lacks the data it needs (no competitor name, no festival date, no medicines listed), it declines and a generic composer takes over. That composer still says *why now* from the trigger kind itself ("a new competitor has opened near Indiranagar"), never inventing a name or a number, then uses only the merchant's real 30-day numbers. Customers without consent, and expired triggers, are skipped.
+## How it works
 
-**Voice.** Dentists get "Dr. X" and clinical wording. Hindi-speaking merchants in Hindi code-mix categories get Hinglish CTAs. Customer messages follow `language_pref` (Hinglish, Romanized Hindi, or a native greeting) and are sent as `merchant_on_behalf`. Category taboo words block a send.
-
-**One CTA, last line.** Usually a binary `Reply YES` for an action Vera executes itself (effort externalised). Booking flows may offer two real slots.
-
-## Conversations (`src/reply.ts`)
-
-A deterministic state machine, checked in this priority order:
-
-1. **Auto-reply.** Caught by pattern, or by verbatim repeats even across conversation ids. Vera sends one note to the owner, then waits 24h, then ends.
-2. **Opt-out** ends the conversation.
-3. **Hostility** gets one apology with a STOP option; repeated hostility ends the conversation.
-4. **Off-topic** (e.g. GST) gets a one-line decline, then a redirect to the open action; a second off-topic ask ends politely.
-5. **"Yes / let's do it"** switches straight to *action mode* and delivers the artifact (post draft, checklist, recall list, booking confirmation). No more qualifying questions.
-6. **Objections** ("too expensive", "already tried", "no time", "will it work?") get one honest answer built on the merchant's own numbers, plus a smaller first step. A second pushback ends the conversation.
-7. **"Later"** waits as long as the merchant asked (30 min for "busy", until 6pm for "evening", ~10am IST for "tomorrow", N for "in N hours"). **"Not interested"** ends. After 6 bot turns without a decision, Vera closes.
-
-Language is detected per turn, and bodies are never repeated within a conversation.
-
-## Submission file
-
-`node scripts/build-submission.ts ../pack/expanded submission.jsonl` writes the brief's `submission.jsonl`: one line per canonical test pair (30), straight from `compose()`, byte-identical on every run.
-
-## Tradeoffs
-
-- **No LLM.** That gives guaranteed determinism, no hallucination, and <20 ms ticks. The cost is less varied prose and weaker handling of trigger kinds nobody has seen. The generic fallback is safe but plain. A natural next step is an LLM rewrite at temperature 0 with a validator that rejects any number not present in the input.
-- **Restraint.** One message per recipient per tick; a trigger held back for that reason is retried for up to 3 ticks, then dropped. Suppression keys are never re-sent, and a STOP blocks all further proactive sends to that recipient.
-- **Clock.** Triggers the judge lists as active are composed against the dataset's own timeline (last conversation timestamp before expiry), so day counts match the payload the judge reads.
-- **In-memory state** (allowed by the brief). `POST /v1/teardown` wipes it.
-
-## What extra context would help most
-
-Real booking slots for every customer trigger, the merchant's past message engagement per topic (to rotate the conversation portfolio), and per-locality search volumes for stronger "N people near you searched X" hooks.
-
-## Run
-
-```bash
-npm install          # dev-only: typescript for `npm run typecheck`
-npm start            # PORT=8080 by default
-npm run selftest     # offline: compose every seed trigger + replay scenarios
-node scripts/http-smoke.ts http://localhost:8080 ../pack/expanded   # judge-style HTTP checks
+```mermaid
+flowchart LR
+    J[Judge harness] -- "POST /v1/context" --> S[(In-memory store<br/>versioned contexts)]
+    J -- "POST /v1/tick" --> T[Tick planner]
+    T --> C{compose}
+    S --> C
+    C -- "trigger kind" --> K[Per-kind template]
+    C -- "unknown kind or<br/>missing data" --> G[Grounded fallback]
+    K --> V[Guards: consent, expiry,<br/>taboo words, jargon]
+    G --> V
+    V --> A[Message + CTA + rationale]
+    J -- "POST /v1/reply" --> R[Reply state machine]
+    S --> R
 ```
 
-Configure `/v1/metadata` with the `TEAM_NAME`, `TEAM_MEMBERS` and `CONTACT_EMAIL` environment variables.
+1. **Context.** The judge pushes category, merchant, customer and trigger contexts. Each one carries a version: a stale version gets `409`, and the same version is a no-op.
+2. **Tick.** For each active trigger, the planner calls `compose(category, merchant, trigger, customer?)`. It enforces one message per recipient per tick. A trigger held back for that reason is retried for 3 ticks. Suppression keys are never re-sent, and opt-outs are honoured.
+3. **Compose.** A template for the trigger kind picks **one driving signal** for this moment, adds at most one or two supporting facts, and ends with **one call to action** that Vera carries out itself.
+4. **Reply.** A deterministic state machine classifies each incoming message and acts on it (see [Conversations](#conversations)).
 
-## Deploy
+### Design principles
 
-Any host with Node 22.18+ and a public URL works; nothing to install or build. For a server with Docker, `docker-compose.yml` runs the bot behind Caddy (HTTPS on 443 only), and `deploy/deploy.sh` does it in one command. See [DEPLOY.md](DEPLOY.md). Submit the base URL; the judge calls `/v1/*`.
+- **Grounded or silent.** Every number, date, price, name and citation comes from the pushed contexts, and facts that aren't in the trigger cite their source ("per magicpin peer data"). When a template lacks the data it needs, it declines and the fallback says only what it can back up.
+- **One signal, one ask.** A template doesn't list every fact. It picks the most fixable cause:
+  - perf dip → no live offer, unverified profile, stale posts, or click rate below peers;
+  - competitor opened → don't price-match, lean on your best review theme;
+  - chronic refill → cross-check the medicines against an active recall.
+- **The right voice.** Dentists are greeted "Dr. X" in clinical register. Hindi-speaking merchants get Hinglish. Customer messages follow `language_pref` and are sent as `merchant_on_behalf`. A category's taboo words block a send.
+- **Plain language.** Internal jargon (CTR, GBP, YoY) is rewritten before sending.
+
+## Conversations
+
+`src/reply.ts` checks each reply against these rules, in priority order:
+
+| # | Situation | What Vera does |
+|---|---|---|
+| 1 | Auto-reply (pattern or verbatim repeat) | One note for the owner, then wait 24 h, then end |
+| 2 | Opt-out ("stop", "band karo") | End, and block all future proactive sends |
+| 3 | Hostility | One apology with a STOP option; end if it repeats |
+| 4 | Off-topic (GST, loans…) | Decline in one line and redirect; a second off-topic ask ends it |
+| 5 | Commitment ("yes", "kar do") | Switch to action mode and deliver the post draft, checklist or booking. No more questions |
+| 6 | Objection (price, "already tried", no time, doubt) | One honest answer from the merchant's own numbers, plus a smaller first step |
+| 7 | "Later" / "not interested" | Wait as long as asked (30 min, evening, tomorrow ~10am) / end |
+
+Language is detected on every turn, a body is never repeated within a conversation, and Vera closes after 6 bot turns without a decision.
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/v1/healthz` | Liveness, uptime, and context counts per scope |
+| `GET` | `/v1/metadata` | Team, approach and version |
+| `POST` | `/v1/context` | Store a versioned context (`category` · `merchant` · `customer` · `trigger`) |
+| `POST` | `/v1/tick` | Return the messages to send now for `available_triggers` |
+| `POST` | `/v1/reply` | Return the next action for an incoming message: `send`, `wait` or `end` |
+| `POST` | `/v1/teardown` | Wipe all state |
+
+Bad input gets `400`, stale versions `409`, bodies over 600 KB `413`, and unknown routes `404`, always with a JSON error.
+
+## Project layout
+
+```
+src/
+  app.ts               HTTP routes and validation (createApp, no side effects)
+  server.ts            Process entry point, graceful shutdown
+  store.ts             Versioned in-memory contexts and conversation state
+  tick.ts              Trigger planning: limits, retries, suppression
+  reply.ts             Reply classifier and conversation state machine
+  compose/
+    index.ts           compose(): routing, guards, jargon rewrite
+    merchant.ts        Merchant-facing templates and the grounded fallback
+    customer.ts        Customer-facing templates (sent as the merchant)
+    context.ts         Per-message context assembly
+    helpers.ts         Formatting, dates, language, peer comparisons
+test/                  node:test unit and HTTP tests (synthetic fixtures)
+scripts/
+  selftest.ts          Offline run over the full challenge dataset
+  http-smoke.ts        Judge-style end-to-end HTTP checks
+  build-submission.ts  Writes submission.jsonl (byte-identical every run)
+deploy/                Caddyfile and one-command deploy script
+```
+
+## Getting started
+
+Requires Node 22.18+ (Node 24 recommended). Node runs the TypeScript directly, so there's no build step.
+
+```bash
+npm install          # dev tools only (typescript, @types/node)
+npm start            # http://localhost:8080
+npm run check        # typecheck + tests
+```
+
+With the challenge pack checked out next to this repo (`../pack`):
+
+```bash
+npm run selftest            # compose every seed trigger and replay conversation scenarios
+npm run smoke               # end-to-end HTTP checks against a running bot
+npm run build:submission    # regenerate submission.jsonl
+```
+
+### Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` / `HOST` | `8080` / `0.0.0.0` | Listen address |
+| `TEAM_NAME`, `TEAM_MEMBERS`, `CONTACT_EMAIL`, `SUBMITTED_AT` | | Values reported by `/v1/metadata` |
+| `VERA_DEBUG` | off | Set to `1` to log skipped triggers and reply intents |
+
+## Deployment
+
+`docker-compose.yml` runs the bot on a private network behind Caddy, which serves HTTPS on port 443 only (its certificate comes over TLS-ALPN). The image is `node:24-alpine`, runs as a non-root user and has a health check. `deploy/deploy.sh` deploys in one command. See [DEPLOY.md](DEPLOY.md).
+
+## Testing and results
+
+- **CI** (`.github/workflows/ci.yml`) typechecks, runs the test suite, builds the Docker image and checks that the container answers `/v1/healthz`.
+- **Offline self-test:** 25/25 seed triggers and 30/30 canonical test pairs compose, and every message is checked for determinism.
+- **Local LLM judge** (the challenge's `judge_simulator.py` with `gpt-oss-120b`):
+
+  | Run | Change | Average |
+  |---|---|---|
+  | 1 | First full version | 34.0 / 50 |
+  | 2 | Same code, re-run | 36.3 / 50 |
+  | 3 | Lead with facts the judge can see | **37.6 / 50** |
+  | 4 | Anchor weak messages on listing data | 37.4 / 50 |
+
+  The same message can score up to ±5 points differently between runs, so changes under about 1 point on the average are noise.
+
+## Tradeoffs and next steps
+
+- **No LLM** gives determinism, no hallucination and fast ticks. The cost is less varied wording. The natural next step is an LLM rewrite at temperature 0, behind a validator that rejects any number not found in the input.
+- **In-memory state**, which the brief allows. A restart or `/v1/teardown` clears it.
+- **Clock.** Triggers the judge says are active are composed against the dataset's own timeline, so day counts match the payload the judge reads.
+- **More context would help most:** real booking slots for every customer trigger, per-topic engagement history, and per-locality search volumes.
+
+## License
+
+[MIT](LICENSE)

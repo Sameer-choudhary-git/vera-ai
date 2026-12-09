@@ -637,7 +637,7 @@ export const genericMerchant: T = (x) => {
   const dx = diagnose(x);
   // Payload facts when the trigger has them; otherwise the merchant's own numbers. Never a label we can't back.
   const lead = facts.length
-    ? `${cap(kind)} at ${x.biz}: ${facts.join("; ")}.`
+    ? `${kind} at ${x.biz}: ${facts.join("; ")}.`
     : `${WHY_NOW[x.t.kind ?? ""] ? `${WHY_NOW[x.t.kind!].replace("{place}", x.place || x.m.identity?.city || "you").replace("{biz}", x.biz).replace("{slug}", x.slug)}. Here's where you stand` : `quick look at ${poss(x.biz)} numbers`}: ${p30 ?? "your listing"} in the last 30 days${dip ? `, with ${humanize(dip.metric)} ${pct(dip.frac, true)} this week` : ""}.${peerTxt}`;
   const body = `${x.sal}, ${lead} The clearest gap: ${dx.cause}. ${dx.fix}`;
   return {

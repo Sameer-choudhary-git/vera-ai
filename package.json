@@ -4,12 +4,19 @@
   "private": true,
   "type": "module",
   "description": "Deterministic merchant-engagement message engine for the magicpin Vera AI Challenge",
+  "license": "MIT",
+  "author": "Sameer",
+  "repository": { "type": "git", "url": "https://github.com/Sameer-choudhary-git/vera-ai.git" },
   "engines": { "node": ">=22.18" },
   "scripts": {
     "start": "node src/server.ts",
     "dev": "node --watch src/server.ts",
+    "test": "node --test \"test/*.test.ts\"",
     "typecheck": "tsc --noEmit",
-    "selftest": "node scripts/selftest.ts ../pack/dataset"
+    "check": "npm run typecheck && npm test",
+    "selftest": "node scripts/selftest.ts ../pack/dataset",
+    "smoke": "node scripts/http-smoke.ts http://localhost:8080 ../pack/expanded",
+    "build:submission": "node scripts/build-submission.ts ../pack/expanded submission.jsonl"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
