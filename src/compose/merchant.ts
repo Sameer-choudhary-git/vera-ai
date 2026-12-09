@@ -285,7 +285,9 @@ const curiousAsk: T = (x) => {
   } as Record<string, string>)[x.slug] ?? "what customers asked for most this week";
   const guess = x.offers.length >= 2 ? ` Still "${x.offers[0]}", or more "${x.offers[1]}"?` : x.offers[0] ? ` Still "${x.offers[0]}"?` : "";
   const up = biggestDelta(x.m, "up");
-  const momentum = up && up.frac >= 0.1 ? ` (${cap(humanize(up.metric))} are up ${pct(up.frac)} this week on your dashboard, so demand is there.)` : "";
+  const c30 = x.m.performance?.calls;
+  const abovePeer = (x.m.signals ?? []).includes("above_peer_median_calls");
+  const momentum = isNum(c30) && (abovePeer || (up && up.frac >= 0.1)) ? ` (${inr(c30)} calls in the last 30 days${abovePeer ? ", above the peer median" : ""}, so demand is there.)` : "";
   const greet = x.slug === "dentists" ? x.sal : `Hi ${x.sal}`;
   const body = `${greet}, quick one: ${q} at ${x.biz}?${guess}${momentum} Tell me and I'll turn it into a Google post + a ready reply for price questions. ${say(x, "Takes you 1 minute.", "Aapka bas 1 minute lagega.")}`;
   return {
@@ -378,7 +380,7 @@ const reviewTheme: T = (x) => {
     : /wait/i.test(theme) ? "a public reply + a post pointing people to your quieter slots"
     : "a calm public reply you can post";
   const themeTxt = /^(.*)_late$/.test(theme) ? `late ${humanize(theme.replace(/_late$/, ""))}` : humanize(theme);
-  const body = `${x.sal}, ${isNum(n) ? `${n} reviews in the last 30 days` : "Recent reviews"} mention ${themeTxt}${rising}${quote ? `: "${quote}"` : ""}.${balance} ${say(x,
+  const body = `${x.sal}, ${isNum(n) ? `${n} reviews of ${x.biz}${x.place ? ` (${x.place})` : ""} in the last 30 days` : `Recent reviews of ${x.biz}`} mention ${themeTxt}${rising}${quote ? `: "${quote}"` : ""}.${balance} ${say(x,
     `Want me to draft ${fix}? Reply YES.`, `${cap(fix)} draft kar doon? Reply YES.`)}`;
   return {
     body, cta: "binary_yes_stop", anchor: `${n} reviews on ${humanize(theme)}`, offer_action: fix,
@@ -443,6 +445,12 @@ const activePlanning: T = (x) => {
   };
 };
 
+/** Visible proof the listing itself is fine, e.g. " Your listing still converts: CTR 3.4%, above peers." */
+const ctrHolds = (x: Ctx): string => {
+  const ctr = x.m.performance?.ctr;
+  return isNum(ctr) && (x.m.signals ?? []).includes("above_peer_ctr") ? ` Your listing still converts: CTR ${(ctr * 100).toFixed(1)}%, above peers.` : "";
+};
+
 const seasonalDip: T = (x) => {
   const metric = x.p.metric ?? biggestDelta(x.m, "down")?.metric ?? "views";
   const frac = isNum(x.p.delta_pct) ? asFrac(x.p.delta_pct) : biggestDelta(x.m, "down")?.frac;
@@ -454,7 +462,7 @@ const seasonalDip: T = (x) => {
   const churn = agg.monthly_churn_pct, peerChurn = x.cat.peer_stats?.monthly_churn_pct;
   const churnTxt = isNum(churn) && isNum(peerChurn) ? `, where churn runs ${pct(churn)} a month vs ${pct(peerChurn)} for ${x.slug} like yours (peer benchmark)` : "";
   const beatNote = beat ? stripDot((beat.note ?? "").split(/\s+[—-]\s+/)[0]) : "";
-  const body = `${x.sal}, ${humanize(metric)} are down ${isNum(frac) ? pct(Math.abs(frac)) : ""} this week, and that's the season, not you: ${beat ? `${beat.month_range} is the ${beatNote} for ${x.slug}` : "this is a seasonal low"}. Hold ad spend for now; the win is keeping ${isNum(members) ? `your ${inr(members)} active ${audience(x.slug)} (magicpin member data)` : "your regulars"}${churnTxt}. ${say(x,
+  const body = `${x.sal}, ${humanize(metric)} are down ${isNum(frac) ? pct(Math.abs(frac)) : ""} this week, and that's the season, not you: ${beat ? `${beat.month_range} is the ${beatNote} for ${x.slug}` : "this is a seasonal low"}.${ctrHolds(x)} Hold ad spend for now; the win is keeping ${isNum(members) ? `your ${inr(members)} active ${audience(x.slug)} (magicpin member data)` : "your regulars"}${churnTxt}. ${say(x,
     `Want me to draft a 4-week ${x.slug === "gyms" ? "attendance challenge" : "loyalty push"} for them? Reply YES.`,
     `Unke liye 4-week ${x.slug === "gyms" ? "attendance challenge" : "loyalty push"} draft kar doon? Reply YES.`)}`;
   return {
@@ -513,6 +521,13 @@ const gbpUnverified: T = (x) => {
   };
 };
 
+/** Visible CTR fact, framed by the merchant's own signal, e.g. " Your listing CTR is 2.1%, below the peer median, so the profile has to sell your strength." */
+const ctrGap = (x: Ctx): string => {
+  const ctr = x.m.performance?.ctr;
+  if (!isNum(ctr) || !(x.m.signals ?? []).includes("ctr_below_peer_median")) return "";
+  return ` Your listing CTR is ${(ctr * 100).toFixed(1)}%, below the peer median, so the profile has to sell your strength better.`;
+};
+
 const competitorOpened: T = (x) => {
   const name = x.p.competitor_name;
   if (!name) return null; // never invent a competitor
@@ -521,11 +536,12 @@ const competitorOpened: T = (x) => {
   const mine = x.offers.find((o) => firstWord && o.toLowerCase().includes(firstWord));
   const priceOf = (s?: string) => Number(s?.match(/₹\s?([\d,]+)/)?.[1]?.replace(/,/g, ""));
   const undercut = mine && theirs && priceOf(theirs) < priceOf(mine) ? `, undercutting your "${mine}"` : "";
+  const gap = mine && theirs ? priceOf(mine) - priceOf(theirs) : 0;
   const pos = positiveTheme(x);
   const edge = pos
     ? `Your edge is in your reviews: ${pos.occurrences_30d} of your Google reviews this month praise ${humanize(pos.theme)}${pos.common_quote ? ` ("${pos.common_quote}")` : ""}.`
     : "Compete on trust, not price.";
-  const body = `${x.sal}, ${name} opened ${isNum(x.p.distance_km) ? `${x.p.distance_km} km from you` : "nearby"}${x.p.opened_date ? ` on ${dayMonth(x.p.opened_date, x.now)}` : ""}${theirs ? ` with "${theirs}"` : ""}${undercut}. I wouldn't price-match. ${edge} ${say(x,
+  const body = `${x.sal}, ${name} opened ${isNum(x.p.distance_km) ? `${x.p.distance_km} km from you` : "nearby"}${x.p.opened_date ? ` on ${dayMonth(x.p.opened_date, x.now)}` : ""}${theirs ? ` with "${theirs}"` : ""}${undercut}. I wouldn't price-match${x.slug === "dentists" ? `: patients choose a dentist on clinical trust${gap > 0 ? `, and a ${rupees(gap)} gap rarely moves that` : ""}` : ""}.${ctrGap(x)} ${edge} ${say(x,
     "Want me to put that front and centre on your Google profile this week? Reply YES.", "Is hafte yeh aapke Google profile pe highlight kar doon? Reply YES.")}`;
   return {
     body, cta: "binary_yes_stop", anchor: `${name} opened ${x.p.distance_km ?? ""} km away`, offer_action: "the profile highlight",
