@@ -23,7 +23,7 @@ export const META = {
   approach: "Trigger-kind router -> per-kind templates that pick one driving signal from merchant/category/customer context; rule-based reply state machine (auto-reply, intent hand-off, hostility, opt-out).",
   contact_email: env("CONTACT_EMAIL") ?? "",
   github: env("GITHUB") ?? "https://github.com/Sameer-choudhary-git/vera-ai",
-  version: "1.0.0",
+  version: "1.1.0",
   submitted_at: env("SUBMITTED_AT") ?? "2026-12-09T00:00:00Z",
 };
 
@@ -33,19 +33,23 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(json);
 }
 
-function readJson(req: IncomingMessage): Promise<any> {
+/** The request body as a JSON object. Anything else (null, a list, a bare string) reads as {}. */
+function readJson(req: IncomingMessage): Promise<Record<string, any>> {
   return new Promise((resolve, reject) => {
-    let size = 0;
+    let size = 0, tooBig = false;
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => {
       size += c.length;
-      if (size > MAX_BODY) { reject(Object.assign(new Error("payload too large"), { status: 413 })); req.destroy(); return; }
-      chunks.push(c);
+      if (size > MAX_BODY) { tooBig = true; chunks.length = 0; return; } // keep draining so the 413 reaches the client
+      if (!tooBig) chunks.push(c);
     });
     req.on("end", () => {
+      if (tooBig) return reject(Object.assign(new Error("payload too large"), { status: 413 }));
       if (!chunks.length) return resolve({});
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
-      catch { reject(Object.assign(new Error("invalid JSON"), { status: 400 })); }
+      try {
+        const v = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        resolve(v && typeof v === "object" && !Array.isArray(v) ? v : {});
+      } catch { reject(Object.assign(new Error("invalid JSON"), { status: 400 })); }
     });
     req.on("error", reject);
   });
@@ -67,7 +71,7 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (!SCOPES.includes(b.scope)) return send(res, 400, { accepted: false, reason: "invalid_scope", details: `scope must be one of ${SCOPES.join(", ")}` });
     if (typeof b.context_id !== "string" || !b.context_id) return send(res, 400, { accepted: false, reason: "invalid_context_id", details: "context_id required" });
     if (!Number.isInteger(b.version)) return send(res, 400, { accepted: false, reason: "invalid_version", details: "version must be an integer" });
-    if (!b.payload || typeof b.payload !== "object") return send(res, 400, { accepted: false, reason: "invalid_payload", details: "payload must be an object" });
+    if (!b.payload || typeof b.payload !== "object" || Array.isArray(b.payload)) return send(res, 400, { accepted: false, reason: "invalid_payload", details: "payload must be an object" });
     const r = store.put(b.scope as Scope, b.context_id, b.version, b.payload);
     if (!r.ok) return send(res, 409, { accepted: false, reason: "stale_version", current_version: r.current });
     return send(res, 200, { accepted: true, ack_id: `ack_${++ackSeq}_${b.context_id}_v${b.version}`, stored_at: new Date().toISOString() });
@@ -86,7 +90,12 @@ async function route(req: IncomingMessage, res: ServerResponse) {
     if (typeof b.conversation_id !== "string" || typeof b.message !== "string") {
       return send(res, 400, { error: "conversation_id and message are required" });
     }
-    const out = handleReply(b);
+    const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+    const out = handleReply({
+      conversation_id: b.conversation_id, message: b.message, merchant_id: str(b.merchant_id), customer_id: str(b.customer_id),
+      from_role: str(b.from_role) ?? undefined, received_at: str(b.received_at) ?? undefined,
+      turn_number: Number.isInteger(b.turn_number) ? b.turn_number : undefined,
+    });
     if (DEBUG) console.log("[reply]", b.conversation_id, JSON.stringify(b.message), "->", out.action);
     return send(res, 200, out);
   }

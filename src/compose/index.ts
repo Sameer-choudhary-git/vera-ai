@@ -7,6 +7,7 @@ import type { Draft } from "./context.ts";
 import { CUSTOMER_TEMPLATES, genericCustomer } from "./customer.ts";
 import { hasConsent, hasTaboo } from "./helpers.ts";
 import { MERCHANT_TEMPLATES, genericMerchant } from "./merchant.ts";
+import { sanitizeCategory, sanitizeCustomer, sanitizeMerchant, sanitizeTrigger } from "./sanitize.ts";
 
 export type ComposeResult = { ok: true; msg: Composed } | { ok: false; reason: string };
 
@@ -30,7 +31,10 @@ export function worldNow(merchant: Merchant, trigger: Trigger, now: Date, vouche
   return { at, clockTrusted: false };
 }
 
-export function compose(category: Category, merchant: Merchant, trigger: Trigger, customer?: Customer | null, now: Date = new Date(), opts: ComposeOpts = {}): ComposeResult {
+export function compose(rawCategory: Category, rawMerchant: Merchant, rawTrigger: Trigger, rawCustomer?: Customer | null, now: Date = new Date(), opts: ComposeOpts = {}): ComposeResult {
+  // Fields of the wrong type are dropped up front, so no template ever sees them.
+  const category = sanitizeCategory(rawCategory), merchant = sanitizeMerchant(rawMerchant);
+  const trigger = sanitizeTrigger(rawTrigger), customer = sanitizeCustomer(rawCustomer);
   const kind = trigger.kind ?? "unknown";
   const customerFacing = trigger.scope === "customer" || !!trigger.customer_id;
 
@@ -45,14 +49,15 @@ export function compose(category: Category, merchant: Merchant, trigger: Trigger
   }
 
   const x = buildCtx(category, merchant, trigger, customer ?? undefined, world.at);
-  let draft: Draft | null;
-  if (customerFacing) {
-    draft = (CUSTOMER_TEMPLATES[kind] ?? genericCustomer)(x);
-    if (!draft && CUSTOMER_TEMPLATES[kind]) draft = genericCustomer(x);
-  } else {
-    draft = (MERCHANT_TEMPLATES[kind] ?? genericMerchant)(x);
-    // A dedicated template can decline when its own data is missing; fall back once.
-    if (!draft && MERCHANT_TEMPLATES[kind]) draft = genericMerchant(x);
+  // A dedicated template can decline when its own data is missing, and odd payload values
+  // can still trip one up. Either way: fall back to the generic composer once, and never
+  // send a draft with a placeholder that leaked through ("undefined", "NaN", "[object").
+  const [special, generic] = customerFacing ? [CUSTOMER_TEMPLATES[kind], genericCustomer] : [MERCHANT_TEMPLATES[kind], genericMerchant];
+  let draft: Draft | null = null;
+  for (const template of special ? [special, generic] : [generic]) {
+    try { draft = template(x); } catch { draft = null; }
+    if (draft && LEAK.test(draft.body)) draft = null;
+    if (draft) break;
   }
   if (!draft) return { ok: false, reason: `nothing grounded to say for ${kind}` };
 
@@ -75,6 +80,9 @@ export function compose(category: Category, merchant: Merchant, trigger: Trigger
     },
   };
 }
+
+/** Placeholder text that must never reach a merchant. */
+const LEAK = /\bundefined\b|\bNaN\b|\[object |\bnull\b|\bInfinity\b/;
 
 /** Internal/industry jargon a merchant shouldn't have to decode (the judge penalises exposing it). */
 const PLAIN: [RegExp, string][] = [

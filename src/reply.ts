@@ -161,7 +161,12 @@ export function handleReply(r: ReplyIn): ReplyOut {
   const name = m ? (isCustomer ? "" : salutation(m, cat)) : "";
   const action = conv.offer_action ?? defaultOffer(m);
 
-  const out = decide();
+  let out = decide();
+  // Never send the same text twice in one conversation: if that's all that's left to say, stop.
+  const sent = out.action === "send" ? out.body : undefined;
+  if (sent !== undefined && conv.turns.some((t) => t.from === "bot" && t.body === sent)) {
+    out = { action: "end", rationale: "The only useful reply would repeat an earlier message; closing politely instead." };
+  }
   if (out.action === "send") conv.turns.push({ from: "bot", body: out.body, at: now });
   if (out.action === "end") conv.ended = true;
   return out;
@@ -267,8 +272,20 @@ export function handleReply(r: ReplyIn): ReplyOut {
     const slots = (trig?.payload?.available_slots ?? trig?.payload?.next_session_options ?? []) as { label?: string; iso?: string }[];
     const pick = text.trim().match(/[123]/)?.[0];
     const slot = pick && slots[Number(pick) - 1] ? slots[Number(pick) - 1].label ?? dayMonth(slots[Number(pick) - 1].iso!) : slots.length === 1 ? slots[0].label : undefined;
-    conv.actionDone = true;
     const biz = m?.identity?.name ?? "us";
+    // Already booked: a new slot is a change; anything else gets one short "all set", then silence.
+    if (conv.actionDone) {
+      if (slot && slot !== conv.confirmedSlot) {
+        conv.confirmedSlot = slot;
+        const body = hi ? `Badal diya: ${slot} ✅ ${biz} mein milte hain.` : `Changed to ${slot} ✅ See you at ${biz}.`;
+        return { action: "send", body, cta: "none", rationale: "Customer picked a different slot after confirming: update the booking, no upsell." };
+      }
+      const allSet = hi ? `Sab set hai${conv.confirmedSlot ? ` (${conv.confirmedSlot})` : ""} 👍 Aur kuch karne ki zaroorat nahi.` : `You're all set${conv.confirmedSlot ? ` for ${conv.confirmedSlot}` : ""} 👍 Nothing else needed.`;
+      if (conv.turns.some((t) => t.from === "bot" && t.body === allSet)) return { action: "end", rationale: "Booking already confirmed twice; nothing left to add." };
+      return { action: "send", body: allSet, cta: "none", rationale: "Booking already confirmed: short acknowledgement instead of repeating the confirmation." };
+    }
+    conv.actionDone = true;
+    conv.confirmedSlot = slot;
     const body = hi
       ? `Confirm ho gaya${slot ? `: ${slot}` : ""} ✅ ${biz} mein milte hain. Kuch badalna ho to yahin reply kar dijiye.`
       : `Confirmed${slot ? ` for ${slot}` : ""} ✅ See you at ${biz}. If anything changes, just reply here.`;

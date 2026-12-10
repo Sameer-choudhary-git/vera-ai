@@ -66,3 +66,23 @@ describe("compose()", () => {
     }
   });
 });
+
+describe("compose() with malformed contexts", () => {
+  it("never throws or leaks placeholders when fields are missing or mistyped", () => {
+    const broken = [
+      { ...merchant, performance: { views: "lots", calls: -3, ctr: null }, offers: {}, signals: "x", review_themes: [null, 5] },
+      { ...merchant, identity: null, conversation_history: "none", subscription: [] },
+      { merchant_id: "m_test_dentist" },
+    ];
+    for (const m of broken) for (const t of [perfDip, recallDue, unknownKind]) {
+      const r = compose(category, m as any, t, customer, now);
+      if (r.ok) assert.doesNotMatch(r.msg.body, /undefined|NaN|\[object|null|-3/);
+    }
+  });
+
+  it("treats an invalid date as missing instead of printing it", () => {
+    const fest = { ...perfDip, id: "f", kind: "festival_upcoming", payload: { festival: "Diwali", date: "2026-13-45" } };
+    const r = compose(category, merchant, fest, null, now);
+    if (r.ok) assert.doesNotMatch(r.msg.body, /2026-13-45/);
+  });
+});

@@ -74,3 +74,25 @@ describe("handleReply() deliverables", () => {
     assert.doesNotMatch("body" in r ? r.body : "", /free|no extra charge|included/i);
   });
 });
+
+describe("handleReply() customer bookings", () => {
+  beforeEach(() => {
+    store.clear();
+    store.put("category", "dentists", 1, category);
+    store.put("merchant", mid, 1, merchant);
+    store.put("trigger", "trg_recall", 1, { id: "trg_recall", kind: "recall_due", payload: { available_slots: [{ label: "Tue 28 Apr, 6pm" }, { label: "Wed 29 Apr, 5pm" }] } });
+    store.conversations.set("cb", { id: "cb", merchant_id: mid, customer_id: "c1", trigger_id: "trg_recall", trigger_kind: "recall_due",
+      send_as: "merchant_on_behalf", turns: [], offer_action: "booking the slot", autoReplyCount: 0, hostileCount: 0, actionDone: false, ended: false });
+  });
+  const say = (message: string) => handleReply({ conversation_id: "cb", merchant_id: mid, customer_id: "c1", from_role: "customer", message });
+
+  it("confirms once, handles a slot change, and never repeats itself", () => {
+    const first = say("2");
+    assert.match("body" in first ? first.body : "", /Confirmed for Wed 29 Apr, 5pm/);
+    const change = say("1");
+    assert.match("body" in change ? change.body : "", /Changed to Tue 28 Apr, 6pm/);
+    const again = say("yes");
+    assert.match("body" in again ? again.body : "", /all set for Tue 28 Apr, 6pm/);
+    assert.equal(say("yes").action, "end");
+  });
+});

@@ -1,5 +1,11 @@
 import type { Category, Customer, Json, Merchant, Scope, Trigger } from "./types.ts";
 import { SCOPES } from "./types.ts";
+import { sanitizeCategory, sanitizeCustomer, sanitizeMerchant, sanitizeTrigger } from "./compose/sanitize.ts";
+
+/** Every context is cleaned on the way in, so tick, reply and compose all read well-typed data. */
+const SANITIZE: Record<Scope, (v: Json) => Json> = {
+  category: sanitizeCategory, merchant: sanitizeMerchant, trigger: sanitizeTrigger, customer: (v) => sanitizeCustomer(v) ?? {},
+};
 
 interface Entry { version: number; payload: Json }
 
@@ -21,6 +27,8 @@ export interface Conversation {
   objectionCount?: number;
   offTopicCount?: number;
   actionDone: boolean;
+  /** customer bookings: the slot that was confirmed, so a repeat "yes" isn't confirmed twice */
+  confirmedSlot?: string;
   ended: boolean;
 }
 
@@ -43,7 +51,7 @@ export class Store {
     const cur = bucket.get(id);
     if (cur && cur.version > version) return { ok: false, current: cur.version };
     if (cur && cur.version === version) return { ok: true }; // idempotent no-op
-    bucket.set(id, { version, payload });
+    bucket.set(id, { version, payload: SANITIZE[scope](payload) });
     return { ok: true };
   }
 

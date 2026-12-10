@@ -33,6 +33,7 @@ flowchart LR
   - chronic refill → cross-check the medicines against an active recall.
 - **The right voice.** Dentists are greeted "Dr. X" in clinical register. Hindi-speaking merchants get Hinglish. Customer messages follow `language_pref` and are sent as `merchant_on_behalf`. A category's taboo words block a send.
 - **Plain language.** Internal jargon (CTR, GBP, YoY) is rewritten before sending.
+- **Robust to messy input.** Every context is cleaned when it is stored (`src/compose/sanitize.ts`): a field of the wrong type, a negative count or an invalid date reads as missing, and well-formed data passes through unchanged. If a template still fails, or its draft would contain `undefined`, `NaN` or `[object …]`, the generic composer takes over, and if that fails too the bot stays silent. Fuzzing 4,000 corrupted contexts and 7,700 random reply turns gives zero crashes and zero leaked placeholders.
 
 ## Conversations
 
@@ -48,7 +49,7 @@ flowchart LR
 | 6 | Objection (price, "already tried", no time, doubt) | One honest answer from the merchant's own numbers, plus a smaller first step |
 | 7 | "Later" / "not interested" | Wait as long as asked (30 min, evening, tomorrow ~10am) / end |
 
-Language is detected on every turn, a body is never repeated within a conversation, and Vera closes after 6 bot turns without a decision.
+Language is detected on every turn, and Vera closes after 6 bot turns without a decision. A reply that would repeat an earlier message word for word ends the conversation instead. A customer who confirms a booking and then picks another slot gets "Changed to …", and a repeated "yes" gets one "You're all set".
 
 ## API
 
@@ -80,6 +81,7 @@ src/
     customer.ts        Customer-facing templates (sent as the merchant)
     context.ts         Per-message context assembly
     helpers.ts         Formatting, dates, language, peer comparisons
+    sanitize.ts        Input hygiene: wrong-typed fields, bad dates, negative counts
 test/                  node:test unit + HTTP tests, Python tests (synthetic fixtures)
 scripts/
   cli.ts               JSON bridge used by the Python entry points
@@ -137,8 +139,9 @@ npm run build:submission    # regenerate submission.jsonl
   | 4 | Anchor weak messages on listing data | 37.4 / 50 |
   | 5 | Same code, re-run back to back with run 6 | **38.4 / 50** |
   | 6 | Experiment: LLM rewrite of every message (not adopted) | 37.1 / 50 |
+  | 7 | Same messages as run 5; judge given the full contexts, as the official judge is (brief §16) | **43.2 / 50** |
 
-  The same message can score up to ±5 points differently between runs, so changes under about 1 point on the average are noise.
+  The same message can score up to ±5 points differently between runs, so changes under about 1 point on the average are noise. Runs 1–6 used the simulator's default prompt, which shows the judge only views, calls, CTR, signals, offers and the trigger. Run 7 shows it the full contexts. That cut false "fabricated" flags on true facts (customer counts, review themes, peer averages) and moved specificity from 6.6 to 9.0, with the bot's messages unchanged.
 
 ## Tradeoffs and next steps
 
