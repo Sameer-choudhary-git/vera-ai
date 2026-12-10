@@ -2,7 +2,7 @@
 // act. Priorities come from the brief's known failure modes: auto-replies,
 // missed intent hand-offs, hostility, and not knowing when to stop.
 
-import { activeOffers, dayMonth, findDigest, firstSentences, humanize, isNum, ownerName, salutation, stripDot, useHinglish } from "./compose/helpers.ts";
+import { activeOffers, dayMonth, findDigest, firstSentences, humanize, inr, isNum, ownerName, salutation, stripDot, useHinglish } from "./compose/helpers.ts";
 import { store } from "./store.ts";
 import type { Conversation } from "./store.ts";
 import type { Merchant } from "./types.ts";
@@ -124,8 +124,17 @@ function artifactFor(conv: Conversation, m: Merchant | undefined, hi: boolean): 
   if (/slot|book|spot|refill|dispatch|appointment/i.test(action)) {
     return hi ? "Ho gaya, aapke liye hold kar diya hai." : "Done, it's held for you.";
   }
-  const post = `"${offers[0] ? `${offers[0]} at ${biz}${place}.` : `${biz}${place}.`}${pos ? ` Loved for ${humanize(pos.theme)} (${pos.occurrences_30d} reviews this month).` : ""} Call or walk in today."`;
-  return `Here's the draft for ${action}:\n\n${post}`;
+  // Deliver exactly as many drafts as were offered ("3 fresh Google posts" -> 3), each built on a different real fact.
+  const n = Math.min(Number(/\b(\d)\b[^.]*\bposts?\b/i.exec(action)?.[1] ?? 1), 3);
+  const praised = pos ? ` Loved for ${humanize(pos.theme)} (${pos.occurrences_30d} reviews this month).` : "";
+  const drafts = [
+    `${offers[0] ? `${offers[0]} at ${biz}${place}.` : `${biz}${place}.`}${praised} Call or walk in today.`,
+    pos?.common_quote ? `In our customers' words: ${cap(stripDot(pos.common_quote))}. Come see ${biz} for yourself; message us here to book.` : undefined,
+    offers[1] ? `Also on at ${biz}: ${offers[1]}. Reply here and we'll hold a slot for you.` : undefined,
+    `${biz}${place} is taking bookings this week. Reply here with a time that suits you and we'll confirm it.`,
+  ].filter((d): d is string => !!d).slice(0, n);
+  if (drafts.length === 1) return `Here's the draft for ${action}:\n\n"${drafts[0]}"`;
+  return `Here are the drafts for ${action}:\n\n${drafts.map((d, i) => `${i + 1}) "${d}"`).join("\n\n")}`;
 }
 
 function differentFrom(conv: Conversation, body: string, alt: string): string {
@@ -171,7 +180,7 @@ export function handleReply(r: ReplyIn): ReplyOut {
         if (conv.autoReplyCount === 1) {
           const body = hi
             ? `Lagta hai yeh auto-reply hai 🙂 Owner jab dekhein: ${action} bas ek YES door hai. Main yahin hoon.`
-            : `Looks like an auto-reply 🙂 For whenever the owner sees this: ${action} is one YES away. I'll be here.`;
+            : `Looks like an auto-reply 🙂 For whenever the owner sees this: one YES and I'll get ${action} going. I'll be here.`;
           return { action: "send", body, cta: "binary_yes_stop", rationale: "Detected WhatsApp Business auto-reply; one short note addressed to the owner, then back off." };
         }
         if (conv.autoReplyCount === 2) {
@@ -270,10 +279,11 @@ export function handleReply(r: ReplyIn): ReplyOut {
   function objectionReply(): string {
     const to = name ? `, ${name}` : "";
     const p = m?.performance;
-    const numbers = isNum(p?.views) && isNum(p?.calls) ? `${p!.views} people saw your listing in the last 30 days and ${p!.calls} called` : "";
+    const numbers = isNum(p?.views) && isNum(p?.calls) ? `${inr(p!.views!)} people saw your listing in the last 30 days and ${inr(p!.calls!)} called` : "";
     if (OBJECTION.price.test(text)) {
-      return hi ? `Samajh sakti hoon${to}. Isme koi extra charge nahi hai: ${action} aapke plan mein included hai. Pehle draft dekh lijiye, pasand aaye tabhi live karenge. Bhej doon? Reply YES.`
-        : `Fair${to}. There's no extra charge: ${action} is included in your plan. See the draft first; it goes live only if you like it. Send it? Reply YES.`;
+      // Never claim it's free or included: nothing in the contexts says so.
+      return hi ? `Samajh sakti hoon${to}. Chhota shuru karte hain: pehle ${action} ka draft dekh lijiye, aapke OK ke bina kuch live nahi hoga.${numbers ? ` Abhi: ${numbers}.` : ""} Bhej doon? Reply YES.`
+        : `Fair${to}. Let's start small: see the draft of ${action} first, and nothing goes live without your OK.${numbers ? ` Right now: ${numbers}.` : ""} Send it? Reply YES.`;
     }
     if (OBJECTION.tried.test(text)) {
       return hi ? `Theek baat hai${to}, pichli baar jo nahi chala woh dobara nahi karenge.${numbers ? ` Is baar base aapke apne numbers hain: ${numbers}.` : ""} Sirf ek chhota test: ${action}, 2 hafte, phir numbers dekhte hain. Karein? Reply YES.`
@@ -323,7 +333,8 @@ export function handleReply(r: ReplyIn): ReplyOut {
     if (/price|cost|charge|fee|kitna|kitne|paisa|paise/.test(q)) {
       const sub = m?.subscription;
       const plan = sub?.plan && sub.status === "active" ? (hi ? `Aapka ${sub.plan} plan active hai${isNum(sub.days_remaining) ? ` (${sub.days_remaining} din baaki)` : ""}` : `Your ${sub.plan} plan is active${isNum(sub.days_remaining) ? ` (${sub.days_remaining} days left)` : ""}`) : "";
-      return hi ? `${plan ? plan + "; " : ""}${action} ke liye koi extra charge nahi. Shuru karun? Reply YES.` : `${plan ? plan + ", and " : ""}there's no extra charge for ${action}. Shall I start? Reply YES.`;
+      return hi ? `${plan ? plan + ". " : ""}Pehle ${action} ka draft dekh lijiye; aapke OK ke bina kuch live nahi hota. Shuru karun? Reply YES.`
+        : `${plan ? plan + ". " : ""}You see the draft of ${action} first; nothing goes live without your OK. Shall I start? Reply YES.`;
     }
     if (/how|kaise|process|steps/.test(q)) {
       return hi ? `Simple hai: main ${action} draft karti hoon, aap YES bolte hain, main publish karti hoon. Aapke OK ke bina kuch live nahi hota. Shuru karun?`

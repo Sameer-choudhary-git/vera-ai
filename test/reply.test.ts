@@ -52,3 +52,25 @@ describe("handleReply()", () => {
     assert.equal(new Set(bodies).size, bodies.length);
   });
 });
+
+describe("handleReply() deliverables", () => {
+  beforeEach(() => {
+    store.clear();
+    store.put("category", "dentists", 1, category);
+    store.put("merchant", mid, 1, { ...merchant, review_themes: [{ theme: "gentle_treatment", sentiment: "pos", occurrences_30d: 5, common_quote: "very gentle with kids" }] });
+    store.conversations.set("c8", { id: "c8", merchant_id: mid, customer_id: null, trigger_id: null, trigger_kind: "perf_dip", send_as: "vera",
+      turns: [], offer_action: "3 fresh Google posts", autoReplyCount: 0, hostileCount: 0, actionDone: false, ended: false });
+  });
+
+  it("delivers as many post drafts as it offered", () => {
+    const r = reply("c8", "ok lets do it");
+    assert.equal(r.action, "send");
+    const body = "body" in r ? r.body : "";
+    assert.match(body, /1\) .*\n\n2\) .*\n\n3\) /s);
+  });
+
+  it("does not claim the work is free when the merchant objects to price", () => {
+    const r = reply("c8", "too expensive for me");
+    assert.doesNotMatch("body" in r ? r.body : "", /free|no extra charge|included/i);
+  });
+});
