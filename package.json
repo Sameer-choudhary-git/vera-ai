@@ -12,8 +12,9 @@
     "start": "node src/server.ts",
     "dev": "node --watch src/server.ts",
     "test": "node --test \"test/*.test.ts\"",
+    "test:py": "python -m unittest discover -s test -p \"test_*.py\"",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test",
+    "check": "npm run typecheck && npm test && npm run test:py",
     "selftest": "node scripts/selftest.ts ../pack/dataset",
     "smoke": "node scripts/http-smoke.ts http://localhost:8080 ../pack/expanded",
     "build:submission": "node scripts/build-submission.ts ../pack/expanded submission.jsonl"
