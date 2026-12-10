@@ -146,7 +146,8 @@ export function handleReply(r: ReplyIn): ReplyOut {
   const m = store.merchant(conv.merchant_id ?? r.merchant_id);
   const cat = store.category(m?.category_slug);
   const isCustomer = (r.from_role ?? "merchant") === "customer" || !!conv.customer_id;
-  const text = String(r.message ?? "");
+  // Real WhatsApp messages are short; cap what we read and keep so a huge body cannot bloat memory.
+  const text = String(r.message ?? "").slice(0, 4000);
   const now = r.received_at ?? new Date().toISOString();
 
   // Auto-replies are often identical across conversations: track the last text per sender.
